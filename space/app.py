@@ -51,7 +51,7 @@ _PRELOADED_MODEL: Any = None
 
 def _ensure_model_downloaded() -> tuple[str, Any]:
     """Download model weights & processor on CPU outside the @spaces.GPU timer."""
-    global _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR, _PRELOADED_MODEL
+    global _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR
     model_id = os.environ.get('INKLING_MODEL_ID', 'thinkingmachines/Inkling-2-Mini')
     if _LOCAL_MODEL_DIR is None:
         from huggingface_hub import snapshot_download
@@ -59,21 +59,6 @@ def _ensure_model_downloaded() -> tuple[str, Any]:
 
         _LOCAL_MODEL_DIR = snapshot_download(repo_id=model_id)
         _PRELOADED_PROCESSOR = AutoProcessor.from_pretrained(_LOCAL_MODEL_DIR)
-
-    if _PRELOADED_MODEL is None:
-        try:
-            try:
-                from transformers import AutoModelForMultimodalLM as _AutoMM
-            except ImportError:
-                from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
-
-            _PRELOADED_MODEL = _AutoMM.from_pretrained(
-                _LOCAL_MODEL_DIR,
-                torch_dtype='auto',
-                low_cpu_mem_usage=True,
-            )
-        except Exception:
-            _PRELOADED_MODEL = None
     return _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR
 
 
@@ -122,22 +107,20 @@ def _get_inkling_pipeline() -> Any:
         import torch
 
         local_dir, processor = _ensure_model_downloaded()
-        if _PRELOADED_MODEL is not None:
-            model = _PRELOADED_MODEL
-            if torch.cuda.is_available():
-                model = model.to('cuda')
-        else:
-            try:
-                from transformers import AutoModelForMultimodalLM as _AutoMM
-            except ImportError:
-                from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
+        try:
+            from transformers import AutoModelForMultimodalLM as _AutoMM
+        except ImportError:
+            from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
 
-            model = _AutoMM.from_pretrained(
-                local_dir,
-                device_map='auto',
-                torch_dtype='auto',
-                low_cpu_mem_usage=True,
-            )
+        # ZeroGPU exposes ~47.3 GiB VRAM; cap GPU allocation at 42 GiB so
+        # unquantized bf16 layers spill safely to CPU instead of OOMing.
+        model = _AutoMM.from_pretrained(
+            local_dir,
+            device_map='auto',
+            max_memory={0: '42GiB', 'cpu': '32GiB'},
+            torch_dtype='auto',
+            low_cpu_mem_usage=True,
+        )
 
         def _run_mm(prompt: str, max_new_tokens: int = 512, **_: Any) -> list[dict[str, str]]:
             messages = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}]
