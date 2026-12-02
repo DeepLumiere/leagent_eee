@@ -152,7 +152,9 @@ def build_adapter_from_structured_source(
         '4. Validate each record with `every_eval_ever.eval_types.EvaluationLog.model_validate(rec)` before writing, '
         'ensuring strict compliance with this EEE v0.3.0 schema template (no `<...>` placeholders, all `additional_details` values strings, '
         'valid `source_metadata`, `eval_library`, `model_info`, `evaluation_results` with `metric_config` & `score_details`).\n'
-        '5. Return ONLY raw Python code (no markdown fences).\n\n'
+        '5. Use ONLY Python stdlib (`html.parser`, `json`, `csv`, `re`, `urllib`) + `httpx`/`requests`/`every_eval_ever`. '
+        'Do NOT import `bs4`, `pandas`, `playwright`, or `selenium`.\n'
+        '6. Return ONLY raw Python code (no markdown fences).\n\n'
         f'EEE Record Template:\n{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
         f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
     )

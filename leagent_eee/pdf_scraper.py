@@ -145,15 +145,16 @@ def scrape_pdf_to_eee(
     ts = str(int(time.time()))
 
     base_prompt = (
-        'Inspect ALL pages and ALL evaluation tables in this PDF and extract EVERY real model evaluation '
-        'result into EveryEvalEver (EEE) JSON.\n'
+        'Inspect ALL pages, ALL tables, AND ALL embedded images/charts/figures in this PDF and extract EVERY real model '
+        'evaluation result into EveryEvalEver (EEE) JSON.\n'
         f'Schema version: {schema_ver}\n'
         f'Source URL: {source_url or "local_pdf"}\n'
         f'Organization hint: {organization or "infer from PDF"}\n'
-        f'Benchmark hint: {benchmark_hint or "infer each benchmark name from PDF tables"}\n\n'
+        f'Benchmark hint: {benchmark_hint or "infer each benchmark name from PDF tables/charts"}\n\n'
         'STRICT RULES:\n'
         '1. Return ONLY a JSON object {"records": [ ... ]}.\n'
-        '2. Do NOT skip tables! Extract every benchmark row and every evaluated model (including baselines/comparisons).\n'
+        '2. Read BOTH text tables AND score charts/images carefully. Extract every benchmark and EVERY evaluated model '
+        'shown (the main model AND every comparison/baseline model in the tables/charts), each as its own record.\n'
         '3. NEVER use placeholder strings like "<model_name>", "<benchmark>", "extracted_model", or dummy 0.0 scores.\n'
         '4. Set source_metadata.source_type="documentation", source_metadata.evaluator_relationship="first_party" '
         '(if published by the model developer) or "third_party", and real source_organization_name.\n'
