@@ -148,7 +148,9 @@ def build_adapter_from_structured_source(
         'below, fetch those structured endpoints or loop across all pages). NEVER hardcode sample rows.\n'
         '3. Write one JSON file per (benchmark, model) at:\n'
         '   `<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`\n'
-        '   using `every_eval_ever.helpers.io.datastore_repo_file_path` (or equivalent sanitized path).\n'
+        '   If using `every_eval_ever.helpers.io.datastore_repo_file_path`, its exact signature is:\n'
+        '   `datastore_repo_file_path(collection, model_id, developer, filename)` (4 positional args, returns `data/...`), '
+        'or simply construct `Path(args.output_dir) / benchmark_slug / developer_slug / model_slug / f"{uuid.uuid4()}.json"`.\n'
         '4. Validate each record with `every_eval_ever.eval_types.EvaluationLog.model_validate(rec)` before writing, '
         'ensuring strict compliance with this EEE v0.3.0 schema template (no `<...>` placeholders, all `additional_details` values strings, '
         'valid `source_metadata`, `eval_library`, `model_info`, `evaluation_results` with `metric_config` & `score_details`).\n'
@@ -159,34 +161,8 @@ def build_adapter_from_structured_source(
         f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
     )
 
-    try:
-        resp = active_backend.generate(
-            prompt,
-            system='You are an expert Python engineer writing EveryEvalEver adapters. Return valid Python code only.',
-        )
-        code = _strip_python_fences(resp.text)
-    except Exception as exc:
-        return AdapterBuildResult(
-            success=False,
-            adapter_key=adapter_key,
-            errors=[f'ai_error: {exc}'],
-        )
-
-    try:
-        ast.parse(code)
-    except SyntaxError as exc:
-        return AdapterBuildResult(
-            success=False,
-            adapter_key=adapter_key,
-            adapter_code=code,
-            errors=[f'syntax_error: {exc}'],
-        )
-
-    result = AdapterBuildResult(
-        success=False,
-        adapter_key=adapter_key,
-        adapter_code=code,
-    )
+    sys_msg = 'You are an expert Python engineer writing EveryEvalEver adapters. Return valid Python code only.'
+    result = AdapterBuildResult(success=False, adapter_key=adapter_key)
     datastore = DatastoreSync(cfg)
 
     repo_root = str(Path(__file__).resolve().parent.parent)
@@ -196,88 +172,123 @@ def build_adapter_from_structured_source(
         f'{repo_root}{os.pathsep}{existing_pp}' if existing_pp else repo_root
     )
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        script_path = tmp_path / 'adapter.py'
-        out_dir = tmp_path / 'output'
-        script_path.write_text(code, encoding='utf-8')
-
-        # 1. Verify --emit-source-version
-        ver_proc = subprocess.run(
-            [sys.executable, str(script_path), '--emit-source-version'],
-            capture_output=True,
-            text=True,
-            env=sub_env,
-            timeout=15,
-            check=False,
+    code = ''
+    last_error = ''
+    for attempt in range(2):
+        cur_prompt = prompt if attempt == 0 else (
+            f'Fix the Python adapter below which failed with:\n{last_error}\n\n'
+            f'Original prompt context:\n{prompt[:3000]}\n\n'
+            f'Broken adapter code:\n{code}\n\n'
+            'Return ONLY the corrected raw Python code (no markdown fences).'
         )
-        if ver_proc.returncode != 0 or not ver_proc.stdout.strip():
-            result.errors.append(
-                f'emit_source_version_failed: {(ver_proc.stderr or ver_proc.stdout).strip()[:200]}'
+        try:
+            resp = active_backend.generate(cur_prompt, system=sys_msg)
+            code = _strip_python_fences(resp.text)
+            ast.parse(code)
+        except SyntaxError as exc:
+            last_error = f'syntax_error: {exc}'
+            continue
+        except Exception as exc:
+            return AdapterBuildResult(
+                success=False,
+                adapter_key=adapter_key,
+                errors=[f'ai_error: {exc}'],
             )
-            return result
 
-        # 2. Execute adapter to produce real EEE JSON files
-        run_proc = subprocess.run(
-            [sys.executable, str(script_path), '--output-dir', str(out_dir)],
-            capture_output=True,
-            text=True,
-            env=sub_env,
-            timeout=timeout_s,
-            check=False,
+        result = AdapterBuildResult(
+            success=False,
+            adapter_key=adapter_key,
+            adapter_code=code,
         )
-        if run_proc.returncode != 0:
-            result.errors.append(
-                f'adapter_exec_failed (exit {run_proc.returncode}): {(run_proc.stderr or run_proc.stdout).strip()[:300]}'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            script_path = tmp_path / 'adapter.py'
+            out_dir = tmp_path / 'output'
+            script_path.write_text(code, encoding='utf-8')
+
+            ver_proc = subprocess.run(
+                [sys.executable, str(script_path), '--emit-source-version'],
+                capture_output=True,
+                text=True,
+                env=sub_env,
+                timeout=15,
+                check=False,
             )
-            return result
+            if ver_proc.returncode != 0 or not ver_proc.stdout.strip():
+                last_error = f'emit_source_version_failed: {(ver_proc.stderr or ver_proc.stdout).strip()[:500]}'
+                result.errors = [last_error]
+                continue
 
-        json_files = sorted(out_dir.rglob('*.json'))
-        if not json_files:
-            result.errors.append('adapter_produced_zero_files')
-            return result
-
-        store = StateStore(cfg)
-        store.init_repo_layout()
-        overlay = RegistryOverlay(store)
-        entity_registry = Registry(enabled=True, live=not cfg.dry_run)
-
-        staged: list[tuple[str, Path]] = []
-        for jf in json_files:
-            rel_under_out = jf.relative_to(out_dir).as_posix()
-            repo_rel = rel_under_out if rel_under_out.startswith('data/') else f'data/{rel_under_out}'
-            raw_rec = json.loads(jf.read_text(encoding='utf-8'))
-            canonicalize_with_entity_registry(raw_rec, registry=entity_registry)
-            staged_path = datastore.stage_record(repo_rel, raw_rec)
-            staged.append((repo_rel, staged_path))
-
-        available = frozenset(rel for rel, _ in staged)
-        for repo_rel, staged_path in staged:
-            report = validate_aggregate(
-                staged_path,
-                repo_path=repo_rel,
-                available_files=available,
-                run_semantic_checks=True,
-                registry_check=True,
-                registry_overlay=overlay,
-                stage_unknown_registry=True,
+            run_proc = subprocess.run(
+                [sys.executable, str(script_path), '--output-dir', str(out_dir)],
+                capture_output=True,
+                text=True,
+                env=sub_env,
+                timeout=timeout_s,
+                check=False,
             )
-            result.validation_reports.append(
-                {
-                    'repo_path': repo_rel,
-                    'valid': report.valid,
-                    'errors': report.errors,
-                    'warnings': report.warnings,
-                }
-            )
-            if report.valid:
-                result.valid_files.append((repo_rel, staged_path))
-            else:
-                result.errors.append(f'validation_failed[{repo_rel}]: {report.errors[:3]}')
+            if run_proc.returncode != 0:
+                last_error = (
+                    f'adapter_exec_failed (exit {run_proc.returncode}): '
+                    f'{(run_proc.stderr or run_proc.stdout).strip()[:600]}'
+                )
+                result.errors = [last_error]
+                continue
 
-        result.records_count = len(staged)
-        if not result.valid_files or len(result.valid_files) != len(staged):
-            return result
+            json_files = sorted(out_dir.rglob('*.json'))
+            if not json_files:
+                last_error = 'adapter_produced_zero_files'
+                result.errors = [last_error]
+                continue
+
+            store = StateStore(cfg)
+            store.init_repo_layout()
+            overlay = RegistryOverlay(store)
+            entity_registry = Registry(enabled=True, live=not cfg.dry_run)
+
+            staged: list[tuple[str, Path]] = []
+            for jf in json_files:
+                rel_under_out = jf.relative_to(out_dir).as_posix()
+                repo_rel = rel_under_out if rel_under_out.startswith('data/') else f'data/{rel_under_out}'
+                raw_rec = json.loads(jf.read_text(encoding='utf-8'))
+                canonicalize_with_entity_registry(raw_rec, registry=entity_registry)
+                staged_path = datastore.stage_record(repo_rel, raw_rec)
+                staged.append((repo_rel, staged_path))
+
+            available = frozenset(rel for rel, _ in staged)
+            for repo_rel, staged_path in staged:
+                report = validate_aggregate(
+                    staged_path,
+                    repo_path=repo_rel,
+                    available_files=available,
+                    run_semantic_checks=True,
+                    registry_check=True,
+                    registry_overlay=overlay,
+                    stage_unknown_registry=True,
+                )
+                result.validation_reports.append(
+                    {
+                        'repo_path': repo_rel,
+                        'valid': report.valid,
+                        'errors': report.errors,
+                        'warnings': report.warnings,
+                    }
+                )
+                if report.valid:
+                    result.valid_files.append((repo_rel, staged_path))
+                else:
+                    result.errors.append(f'validation_failed[{repo_rel}]: {report.errors[:3]}')
+
+            result.records_count = len(staged)
+            if result.valid_files and len(result.valid_files) == len(staged):
+                last_error = ''
+                break
+            last_error = '; '.join(result.errors[:3])
+
+    if not result.valid_files or len(result.valid_files) != result.records_count or result.records_count == 0:
+        if not result.errors and last_error:
+            result.errors = [last_error]
+        return result
 
     # Save verified adapter locally and/or to StateStore
     if local_adapter_dir is not None:
