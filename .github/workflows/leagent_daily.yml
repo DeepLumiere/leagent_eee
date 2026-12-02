@@ -1,35 +1,31 @@
-name: leagent_eee Daily Acquisition
+name: leagent_eee Acquisition
 
 on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
-      mode:
-        description: 'Workflow mode (daily, explore, acquire, run-link, ingest-sheet)'
-        required: false
-        default: 'daily'
+      pipeline:
+        description: 'Pipeline to run (pdf or build-adapter)'
+        required: true
+        default: 'pdf'
         type: choice
         options:
-          - daily
-          - explore
-          - acquire
-          - run-link
-          - ingest-sheet
-      target_org:
-        description: 'Optional organization to target (blank = all active)'
+          - pdf
+          - build-adapter
+      source:
+        description: 'PDF URL or Structured Data URL (CSV/TSV/JSON/Google Sheet)'
+        required: true
+        type: string
+      source_name:
+        description: 'Source / benchmark / collection name'
         required: false
         default: ''
         type: string
-      url:
-        description: 'Specific link (for run-link) or sheet URL (for ingest-sheet)'
+      organization:
+        description: 'Organization name'
         required: false
-        default: ''
-        type: string
-      build_adapters:
-        description: 'Build and auto-save reusable AI adapters for new sources'
-        required: false
-        default: 'true'
+        default: 'unspecified'
         type: string
       dry_run:
         description: 'Run without pushing to HF Hub'
@@ -38,10 +34,10 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  daily-run:
+  run-pipeline:
     runs-on: ubuntu-latest
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -64,23 +60,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai pypdf
 
-      - name: Run leagent_eee pipeline
+      - name: Run leagent_eee
         run: |
-          MODE="${{ github.event.inputs.mode || 'daily' }}"
-          ARGS="--mode $MODE --backend gemini --probe-adapters"
-          if [ "${{ github.event.inputs.build_adapters || 'true' }}" = "true" ]; then
-            ARGS="$ARGS --build-adapters"
-          fi
-          if [ -n "${{ github.event.inputs.target_org }}" ]; then
-            ARGS="$ARGS --target-org \"${{ github.event.inputs.target_org }}\""
-          fi
-          if [ "$MODE" = "run-link" ] && [ -n "${{ github.event.inputs.url }}" ]; then
-            ARGS="$ARGS --url \"${{ github.event.inputs.url }}\""
-          fi
-          if [ "$MODE" = "ingest-sheet" ] && [ -n "${{ github.event.inputs.url }}" ]; then
-            ARGS="$ARGS --sheet \"${{ github.event.inputs.url }}\""
-          fi
+          DRY=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-            ARGS="$ARGS --dry-run"
+            DRY="--dry-run"
           fi
-          eval python -m leagent_eee $ARGS
+          if [ "${{ github.event.inputs.pipeline }}" = "build-adapter" ]; then
+            python -m leagent_eee build-adapter "${{ github.event.inputs.source }}" "${{ github.event.inputs.source_name }}" "${{ github.event.inputs.organization }}" --adapter-dir every_eval_ever/adapters/generated $DRY
+          else
+            python -m leagent_eee pdf "${{ github.event.inputs.source }}" --org "${{ github.event.inputs.organization }}" --benchmark "${{ github.event.inputs.source_name }}" $DRY
+          fi
+
+      - name: Commit & push generated adapters to GitHub
+        if: github.event.inputs.pipeline == 'build-adapter' && github.event.inputs.dry_run != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add every_eval_ever/adapters/generated/
+          git diff --staged --quiet || (git commit -m "Add auto-built adapter for ${{ github.event.inputs.source_name }}" && git push)

@@ -23,8 +23,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_adp = sub.add_parser('build-adapter', help='Build & validate an every_eval_ever adapter from structured data')
     p_adp.add_argument('source', help='CSV/TSV/JSON/Google Sheet URL or local file path')
-    p_adp.add_argument('--collection', required=True, help='Target datastore collection slug')
-    p_adp.add_argument('--org', default='unspecified', help='Source organization name')
+    p_adp.add_argument('source_name', help='Source / collection name (e.g. my_benchmark)')
+    p_adp.add_argument('organization', nargs='?', default='unspecified', help='Source organization name')
     p_adp.add_argument('--adapter-dir', default='', help='Optional local directory to save adapter.py')
     p_adp.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
 
@@ -60,8 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == 'build-adapter':
         res = build_adapter_from_structured_source(
             args.source,
-            collection=args.collection,
-            organization=args.org,
+            collection=args.source_name,
+            organization=args.organization,
             config=cfg,
             save_to_state=not args.dry_run,
             publish_records=not args.dry_run,
