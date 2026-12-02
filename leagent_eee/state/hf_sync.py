@@ -70,7 +70,13 @@ DEFAULT_SEED_FILES: dict[str, str] = {
     'search/searched_history.jsonl': '',
     'search/potential_sources.jsonl': '',
     'registry_overlay/similar_names.json': json.dumps(
-        {'organizations': {}, 'benchmarks': {}, 'metrics': {}, 'tasks': {}},
+        {
+            'organizations': {},
+            'harnesses': {'leagent_eee': ['leagent-eee']},
+            'benchmarks': {},
+            'metrics': {},
+            'tasks': {},
+        },
         indent=2,
     )
     + '\n',

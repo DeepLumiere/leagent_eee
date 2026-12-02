@@ -28,6 +28,13 @@ class SemanticValidationResult:
     pending_approval_ids: list[str] = field(default_factory=list)
 
 
+BUILTIN_SIMILAR_NAMES: dict[str, dict[str, list[str]]] = {
+    'harnesses': {
+        'leagent_eee': ['leagent-eee'],
+    },
+}
+
+
 class RegistryOverlay:
     """Manages ``registry_overlay/`` in ``deeplumiere/leagent_eee``."""
 
@@ -68,7 +75,10 @@ class RegistryOverlay:
             'registry_overlay/similar_names.json',
             default={},
         ) or {}
-        cat_map = data.get(category, {})
+        cat_map = {
+            **BUILTIN_SIMILAR_NAMES.get(category, {}),
+            **data.get(category, {}),
+        }
         raw_lower = raw_name.strip().lower()
 
         for canonical, aliases in cat_map.items():

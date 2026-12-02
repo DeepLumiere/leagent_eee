@@ -6,16 +6,25 @@ import argparse
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.audit.adapter_auditor import audit_adapter_catalog
 from leagent_eee.config import LeagentConfig
-from leagent_eee.extract.sheet_walker import walk_csv_text
+from leagent_eee.extract import (
+    extract_record_list,
+    normalize_extracted_record,
+    stage_path_for_record,
+    tables_to_eee_records,
+    walk_csv_text,
+)
 from leagent_eee.models import (
     ModelBackend,
     build_default_harness_context,
     get_backend,
 )
+from leagent_eee.registry.overlay import RegistryOverlay
 from leagent_eee.search.web_search import (
     SearchCandidate,
     check_due_potential_sources,
@@ -40,6 +49,7 @@ class RunSummary:
     watched_sources_changed: int = 0
     acquired_records: int = 0
     published_records: int = 0
+    blocked_records: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -110,39 +120,57 @@ def run_daily_pipeline(
         elif backend_name in {'hf_zerogpu', 'inkling'}:
             active_backend = get_backend('hf_zerogpu', cfg)
 
-    staged_files: list[tuple[str, Any]] = []
+    staged_files: list[tuple[str, Path]] = []
     acquired_count = 0
+    retrieved_ts = str(int(current_now.timestamp()))
 
     for idx, item in enumerate(work_items):
         source_kind = item.get('source_kind', 'unstructured')
+        source_url = str(item.get('url') or '')
         if source_kind == 'structured' and 'csv_text' in item:
             tables = walk_csv_text(item['csv_text'], backend=active_backend)
-            for t_idx, tbl in enumerate(tables):
-                rec_id = f'structured_{idx}_{t_idx}'
-                rec = {
-                    'schema_version': harness.schema_version,
-                    'evaluation_id': rec_id,
-                    'source_url': item.get('url', ''),
-                    'headers': tbl.headers,
-                    'rows': tbl.rows,
-                }
-                rel_path = f'data/staged/{run_date}/{rec_id}.json'
+            records = tables_to_eee_records(
+                tables,
+                source_url=source_url,
+                item_meta=item,
+                retrieved_timestamp=retrieved_ts,
+                schema_version=harness.schema_version,
+            )
+            for rec in records:
+                rel_path, path_err = stage_path_for_record(
+                    rec,
+                    default_collection=str(item.get('benchmark_name') or 'leagent_eee'),
+                )
+                if path_err:
+                    errors.append(f'path_error[{idx}]: {path_err}')
                 local_path = datastore.stage_record(rel_path, rec)
                 staged_files.append((rel_path, local_path))
                 acquired_count += 1
         elif source_kind == 'unstructured' and active_backend is not None:
-            source_text = item.get('snippet') or item.get('title') or item.get('url', '')
+            source_text = item.get('snippet') or item.get('title') or source_url
             try:
                 resp = active_backend.extract_to_schema(
                     source_text,
-                    source_url=item.get('url', ''),
+                    source_url=source_url,
                     harness=harness,
                     is_new_unstructured=True,
                 )
-                if isinstance(resp.parsed, dict):
-                    rec_id = f'unstructured_{idx}'
-                    rel_path = f'data/staged/{run_date}/{rec_id}.json'
-                    local_path = datastore.stage_record(rel_path, resp.parsed)
+                raw_records = extract_record_list(resp.parsed)
+                for raw_rec in raw_records:
+                    rec = normalize_extracted_record(
+                        raw_rec,
+                        source_url=source_url,
+                        item_meta=item,
+                        retrieved_timestamp=retrieved_ts,
+                        schema_version=harness.schema_version,
+                    )
+                    rel_path, path_err = stage_path_for_record(
+                        rec,
+                        default_collection=str(item.get('benchmark_name') or 'leagent_eee'),
+                    )
+                    if path_err:
+                        errors.append(f'path_error[{idx}]: {path_err}')
+                    local_path = datastore.stage_record(rel_path, rec)
                     staged_files.append((rel_path, local_path))
                     acquired_count += 1
             except Exception as exc:
@@ -150,10 +178,45 @@ def run_daily_pipeline(
 
     # Stage 5: Validate & Commit
     published_count = 0
+    blocked_count = 0
+    valid_files: list[tuple[str, Path]] = []
     if staged_files:
+        overlay = RegistryOverlay(store)
+        available_files = frozenset(rel for rel, _ in staged_files)
+        for rel_path, local_path in staged_files:
+            report = validate_aggregate(
+                local_path,
+                repo_path=rel_path,
+                available_files=available_files,
+                run_semantic_checks=True,
+                registry_check=True,
+                registry_overlay=overlay,
+                stage_unknown_registry=True,
+            )
+            report_payload = {
+                'repo_path': rel_path,
+                'valid': report.valid,
+                'file_type': report.file_type,
+                'errors': report.errors,
+                'warnings': report.warnings,
+            }
+            store.write_json(
+                f'runs/{run_date}/validation_reports/{local_path.stem}.json',
+                report_payload,
+                commit_message=f'Record validation report for {rel_path}',
+            )
+            if report.valid:
+                valid_files.append((rel_path, local_path))
+            else:
+                blocked_count += 1
+                errors.append(
+                    f'validation_blocked[{rel_path}]: {len(report.errors)} error(s)'
+                )
+
+    if valid_files:
         published_count = datastore.publish_records(
-            staged_files,
-            commit_message=f'leagent_eee daily run {run_date}: {len(staged_files)} record(s)',
+            valid_files,
+            commit_message=f'leagent_eee daily run {run_date}: {len(valid_files)} record(s)',
         )
 
     finished_at = datetime.now(timezone.utc).isoformat()
@@ -172,6 +235,7 @@ def run_daily_pipeline(
         watched_sources_changed=watched_changed_count,
         acquired_records=acquired_count,
         published_records=published_count,
+        blocked_records=blocked_count,
         errors=errors,
     )
     store.write_json(

@@ -25,10 +25,16 @@ except ImportError:  # Local non-ZeroGPU fallback
 
     spaces = _SpacesFallback()  # type: ignore[assignment]
 
+from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.config import LeagentConfig
+from leagent_eee.extract import (
+    extract_record_list,
+    normalize_extracted_record,
+    stage_path_for_record,
+)
 from leagent_eee.models.harness import build_default_harness_context
 from leagent_eee.registry.overlay import RegistryOverlay
-from leagent_eee.state.hf_sync import StateStore
+from leagent_eee.state.hf_sync import DatastoreSync, StateStore
 
 CONFIG = LeagentConfig.from_env()
 HARNESS = build_default_harness_context(
@@ -37,14 +43,15 @@ HARNESS = build_default_harness_context(
 )
 
 _MODEL_CALLABLE: Any = None
-_MAX_FETCH_CHARS = 12_000
+_MAX_FETCH_CHARS = 8_000
 _LOCAL_MODEL_DIR: str | None = None
 _PRELOADED_PROCESSOR: Any = None
+_PRELOADED_MODEL: Any = None
 
 
 def _ensure_model_downloaded() -> tuple[str, Any]:
     """Download model weights & processor on CPU outside the @spaces.GPU timer."""
-    global _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR
+    global _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR, _PRELOADED_MODEL
     model_id = os.environ.get('INKLING_MODEL_ID', 'thinkingmachines/Inkling-2-Mini')
     if _LOCAL_MODEL_DIR is None:
         from huggingface_hub import snapshot_download
@@ -52,6 +59,21 @@ def _ensure_model_downloaded() -> tuple[str, Any]:
 
         _LOCAL_MODEL_DIR = snapshot_download(repo_id=model_id)
         _PRELOADED_PROCESSOR = AutoProcessor.from_pretrained(_LOCAL_MODEL_DIR)
+
+    if _PRELOADED_MODEL is None:
+        try:
+            try:
+                from transformers import AutoModelForMultimodalLM as _AutoMM
+            except ImportError:
+                from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
+
+            _PRELOADED_MODEL = _AutoMM.from_pretrained(
+                _LOCAL_MODEL_DIR,
+                torch_dtype='auto',
+                low_cpu_mem_usage=True,
+            )
+        except Exception:
+            _PRELOADED_MODEL = None
     return _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR
 
 
@@ -99,20 +121,25 @@ def _get_inkling_pipeline() -> Any:
     if _MODEL_CALLABLE is None:
         import torch
 
-        try:
-            from transformers import AutoModelForMultimodalLM as _AutoMM
-        except ImportError:
-            from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
-
         local_dir, processor = _ensure_model_downloaded()
-        model = _AutoMM.from_pretrained(
-            local_dir,
-            device_map='auto',
-            torch_dtype='auto',
-            low_cpu_mem_usage=True,
-        )
+        if _PRELOADED_MODEL is not None:
+            model = _PRELOADED_MODEL
+            if torch.cuda.is_available():
+                model = model.to('cuda')
+        else:
+            try:
+                from transformers import AutoModelForMultimodalLM as _AutoMM
+            except ImportError:
+                from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
 
-        def _run_mm(prompt: str, max_new_tokens: int = 768, **_: Any) -> list[dict[str, str]]:
+            model = _AutoMM.from_pretrained(
+                local_dir,
+                device_map='auto',
+                torch_dtype='auto',
+                low_cpu_mem_usage=True,
+            )
+
+        def _run_mm(prompt: str, max_new_tokens: int = 512, **_: Any) -> list[dict[str, str]]:
             messages = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}]
             inputs = processor.apply_chat_template(
                 messages,
@@ -131,10 +158,10 @@ def _get_inkling_pipeline() -> Any:
     return _MODEL_CALLABLE
 
 
-@spaces.GPU(duration=120)
+@spaces.GPU(duration=240)
 def _run_inkling_on_gpu(prompt: str) -> str:
     pipe = _get_inkling_pipeline()
-    outputs = pipe(prompt, max_new_tokens=768)
+    outputs = pipe(prompt, max_new_tokens=512)
     return _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
 
 
@@ -142,11 +169,17 @@ def run_inkling_extraction(
     source_input: str,
     harness_json: str = '',
     system_prompt: str = '',
+    commit_to_datastore: bool = True,
     request: gr.Request | None = None,
 ) -> str:
     """Button-triggered & gradio_client-callable Inkling-2-Mini extraction."""
     if not source_input or not source_input.strip():
         return json.dumps({'error': 'source_input is required'}, indent=2)
+
+    stripped_input = source_input.strip()
+    source_url = (
+        stripped_input if re.match(r'^https?://', stripped_input, re.IGNORECASE) else ''
+    )
 
     try:
         resolved_source = _resolve_source_text(source_input)
@@ -182,27 +215,110 @@ def run_inkling_extraction(
             indent=2,
         )
 
+    store = StateStore(CONFIG)
+    store.init_repo_layout()
+    overlay = RegistryOverlay(store)
+    datastore = DatastoreSync(CONFIG)
+
     # Pseudonymize HF OAuth user if present (never expose HF username in EEE_datastore)
     submitter_uid = None
     username = getattr(request, 'username', None) if request is not None else None
     if username:
-        store = StateStore(CONFIG)
-        overlay = RegistryOverlay(store)
         submitter_uid = overlay.get_or_create_submitter_uid(username)
 
     try:
         parsed = json.loads(generated)
-        if submitter_uid and isinstance(parsed, dict):
-            sm = parsed.get('source_metadata')
-            if isinstance(sm, dict):
-                details = sm.setdefault('additional_details', {})
-                if isinstance(details, dict):
-                    details['submitter_id'] = submitter_uid
-            else:
-                parsed['submitter_id'] = submitter_uid
-        return json.dumps(parsed, indent=2, ensure_ascii=False)
-    except json.JSONDecodeError:
-        return generated
+    except json.JSONDecodeError as exc:
+        return json.dumps(
+            {
+                'error': f'Model output is not valid JSON: {exc}',
+                'raw_output': generated,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    is_multi = isinstance(parsed, list) or (
+        isinstance(parsed, dict) and isinstance(parsed.get('records'), list)
+    )
+    raw_records = extract_record_list(parsed)
+    if not raw_records:
+        return json.dumps(
+            {'error': 'No JSON evaluation records found in model output', 'raw': parsed},
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    ui_records: list[dict[str, Any]] = []
+    validation_reports: list[dict[str, Any]] = []
+    staged_for_commit: list[tuple[str, Any]] = []
+    committed_paths: list[str] = []
+
+    for raw_rec in raw_records:
+        had_source_metadata = isinstance(raw_rec.get('source_metadata'), dict)
+        rec = normalize_extracted_record(
+            raw_rec,
+            source_url=source_url,
+            submitter_uid=submitter_uid,
+            schema_version=harness_payload.get('schema_version', HARNESS.schema_version),
+        )
+        rel_path, path_err = stage_path_for_record(rec)
+        local_path = datastore.stage_record(rel_path, rec)
+        report = validate_aggregate(
+            local_path,
+            repo_path=rel_path,
+            available_files=frozenset({rel_path}),
+            run_semantic_checks=True,
+            registry_check=True,
+            registry_overlay=overlay,
+            stage_unknown_registry=True,
+        )
+        report_dict: dict[str, Any] = {
+            'repo_path': rel_path if not path_err else None,
+            'valid': report.valid,
+            'errors': report.errors,
+            'warnings': report.warnings,
+            'committed': False,
+        }
+        if path_err and report.valid:
+            report_dict['valid'] = False
+            report_dict['errors'].append(
+                {'loc': 'model_info', 'msg': path_err, 'type': 'path_error'}
+            )
+
+        if report_dict['valid']:
+            staged_for_commit.append((rel_path, local_path))
+
+        ui_rec = dict(rec)
+        if submitter_uid and not had_source_metadata:
+            ui_rec['submitter_id'] = submitter_uid
+        ui_records.append(ui_rec)
+        validation_reports.append(report_dict)
+
+    if commit_to_datastore and staged_for_commit:
+        datastore.publish_records(
+            staged_for_commit,
+            commit_message=f'Space extraction: {len(staged_for_commit)} validated record(s)',
+        )
+        committed_set = {rel for rel, _ in staged_for_commit}
+        for rep in validation_reports:
+            if rep.get('repo_path') in committed_set:
+                rep['committed'] = True
+                committed_paths.append(str(rep['repo_path']))
+
+    if not is_multi and len(ui_records) == 1:
+        payload = {**ui_records[0], 'validation': validation_reports[0]}
+        return json.dumps(payload, indent=2, ensure_ascii=False)
+
+    return json.dumps(
+        {
+            'records': ui_records,
+            'validation_reports': validation_reports,
+            'committed_paths': committed_paths,
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
 
 
 def submit_priority_request(
@@ -253,11 +369,15 @@ def build_demo() -> gr.Blocks:
                 lines=6,
             )
             sys_in = gr.Textbox(label='System Prompt (optional)', lines=2)
+            commit_in = gr.Checkbox(
+                label='Commit valid records to EEE_datastore',
+                value=True,
+            )
             run_btn = gr.Button('Run Inkling-2-Mini', variant='primary')
-            out_json = gr.Code(label='Extracted EEE JSON', language='json')
+            out_json = gr.Code(label='Extracted EEE JSON & Validation Report', language='json')
             run_btn.click(
                 fn=run_inkling_extraction,
-                inputs=[src_in, harness_in, sys_in],
+                inputs=[src_in, harness_in, sys_in, commit_in],
                 outputs=[out_json],
                 api_name='run_inkling',
             )
