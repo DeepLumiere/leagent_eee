@@ -9,6 +9,18 @@ from typing import Any
 
 import gradio as gr
 
+try:
+    import spaces  # type: ignore[import-not-found]
+except ImportError:
+    class _SpacesFallback:
+        @staticmethod
+        def GPU(duration: int = 1):
+            def _decorator(fn):
+                return fn
+            return _decorator
+
+    spaces = _SpacesFallback()  # type: ignore[assignment]
+
 from leagent_eee.config import LeagentConfig
 from leagent_eee.models.harness import build_default_harness_context
 from leagent_eee.registry.overlay import RegistryOverlay
@@ -293,5 +305,13 @@ def build_demo() -> gr.Blocks:
     return demo
 
 
+@spaces.GPU(duration=1)
+def _zerogpu_health_stub() -> str:
+    """No-op stub to satisfy HF ZeroGPU startup check (0s GPU used by Gemini/structured runs)."""
+    return 'ok'
+
+
+demo = build_demo()
+
 if __name__ == '__main__':
-    build_demo().launch()
+    demo.launch()
