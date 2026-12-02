@@ -5,15 +5,36 @@ on:
     - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Workflow mode (daily, explore, acquire, run-link, ingest-sheet)'
+        required: false
+        default: 'daily'
+        type: choice
+        options:
+          - daily
+          - explore
+          - acquire
+          - run-link
+          - ingest-sheet
+      target_org:
+        description: 'Optional organization to target (blank = all active)'
+        required: false
+        default: ''
+        type: string
+      url:
+        description: 'Specific link (for run-link) or sheet URL (for ingest-sheet)'
+        required: false
+        default: ''
+        type: string
+      build_adapters:
+        description: 'Build and auto-save reusable AI adapters for new sources'
+        required: false
+        default: 'true'
+        type: string
       dry_run:
         description: 'Run without pushing to HF Hub'
         required: false
         default: 'false'
-        type: string
-      backend:
-        description: 'Model backend (gemini or hf_zerogpu)'
-        required: false
-        default: 'gemini'
         type: string
 
 permissions:
@@ -27,7 +48,6 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       LEAGENT_STATE_REPO: deeplumiere/leagent_eee
       EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
-      INKLING_SPACE_ID: ${{ vars.INKLING_SPACE_ID }}
       LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
     steps:
       - uses: actions/checkout@v4
@@ -42,12 +62,25 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai gradio_client
+          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai pypdf
 
-      - name: Run leagent_eee daily pipeline
+      - name: Run leagent_eee pipeline
         run: |
-          ARGS="--backend ${{ github.event.inputs.backend || 'gemini' }} --probe-adapters"
+          MODE="${{ github.event.inputs.mode || 'daily' }}"
+          ARGS="--mode $MODE --backend gemini --probe-adapters"
+          if [ "${{ github.event.inputs.build_adapters || 'true' }}" = "true" ]; then
+            ARGS="$ARGS --build-adapters"
+          fi
+          if [ -n "${{ github.event.inputs.target_org }}" ]; then
+            ARGS="$ARGS --target-org \"${{ github.event.inputs.target_org }}\""
+          fi
+          if [ "$MODE" = "run-link" ] && [ -n "${{ github.event.inputs.url }}" ]; then
+            ARGS="$ARGS --url \"${{ github.event.inputs.url }}\""
+          fi
+          if [ "$MODE" = "ingest-sheet" ] && [ -n "${{ github.event.inputs.url }}" ]; then
+            ARGS="$ARGS --sheet \"${{ github.event.inputs.url }}\""
+          fi
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             ARGS="$ARGS --dry-run"
           fi
-          python -m leagent_eee $ARGS
+          eval python -m leagent_eee $ARGS

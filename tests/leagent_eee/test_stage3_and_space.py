@@ -1,10 +1,11 @@
-"""Unit tests for semantic registry overlay, submitter privacy, and Space/CLI."""
+"""Unit tests for semantic registry overlay, submitter privacy, and lightweight Space/CLI."""
 
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,7 +34,6 @@ def test_submitter_uid_pseudonymization_and_registry_overlay(tmp_path: Path) -> 
     assert uid1 != uid3
     assert 'alice_hf' not in uid1
 
-    # Approve an organization with aliases & team members
     overlay.approve_organization(
         'apr_test1',
         OrganizationEntry(
@@ -46,7 +46,6 @@ def test_submitter_uid_pseudonymization_and_registry_overlay(tmp_path: Path) -> 
     assert overlay.resolve_similar_name('organizations', 'deep-lumiere') == 'DeepLumiere'
     assert overlay.resolve_similar_name('organizations', 'DeepLumier') == 'DeepLumiere'
 
-    # Semantic validation against v0.3.0 record
     record = {
         'schema_version': '0.3.0',
         'model_info': {'developer': 'deep-lumiere', 'name': 'DL-1', 'id': 'dl/1'},
@@ -59,7 +58,7 @@ def test_submitter_uid_pseudonymization_and_registry_overlay(tmp_path: Path) -> 
     assert any('Unknown benchmark' in w for w in res.warnings)
 
 
-def test_space_app_priority_and_extraction_privacy(
+def test_space_app_priority_privacy_and_daily_cap(
     monkeypatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv('LEAGENT_CACHE_DIR', str(tmp_path))
@@ -78,14 +77,35 @@ def test_space_app_priority_and_extraction_privacy(
     assert 'Queued MMMU' in status
     assert 'secret_hf_user' not in status
 
-    # Mock Inkling pipeline output
-    fake_json = json.dumps({'schema_version': '0.3.0', 'evaluation_id': 'mmmu/m1/1'})
-    fake_pipe = lambda prompt, **kwargs: [{'generated_text': prompt + fake_json}]
-    with patch.object(space_app, '_get_inkling_pipeline', return_value=fake_pipe):
-        out = space_app.run_inkling_extraction('MMMU paper text', request=req)
-    parsed = json.loads(out)
-    assert parsed['submitter_id'].startswith('sub_')
-    assert 'secret_hf_user' not in out
+    # First daily run succeeds; second run on same UTC day is capped
+    now = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
+    out1 = json.loads(space_app.run_space_daily_ui(build_adapters=False, now=now))
+    assert out1.get('skipped') is not True
+    assert out1['run_date'] == '2026-12-02'
+
+    out2 = json.loads(space_app.run_space_daily_ui(build_adapters=False, now=now))
+    assert out2['skipped'] is True
+    assert '1 run/day limit' in out2['reason']
+
+    # Specific link UI delegates to run_specific_link
+    with patch('space.app.run_specific_link') as mock_link:
+        from leagent_eee.runner import RunSummary
+
+        mock_link.return_value = RunSummary(
+            run_date='2026-12-02',
+            started_at='2026-12-02T10:00:00Z',
+            finished_at='2026-12-02T10:00:01Z',
+            dry_run=True,
+            state_repo_id='deeplumiere/leagent_eee',
+            datastore_repo_id='deeplumiere/EEE_datastore',
+            mode='run-link',
+            acquired_records=1,
+            published_records=1,
+        )
+        link_res = json.loads(
+            space_app.run_specific_link_ui('https://example.com/bench.csv', 'OrgA', 'BenchA')
+        )
+        assert link_res['acquired_records'] == 1
 
 
 def test_cli_dry_run_smoke(tmp_path: Path) -> None:

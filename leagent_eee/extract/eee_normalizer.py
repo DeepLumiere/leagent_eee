@@ -259,15 +259,7 @@ def tables_to_eee_records(
                     else s_col
                 )
                 metric_slug = _slug_component(s_col.lower(), fallback='score')
-                source_data: dict[str, Any] = (
-                    {
-                        'dataset_name': bench_name,
-                        'source_type': 'url',
-                        'url': [source_url],
-                    }
-                    if source_url
-                    else {'dataset_name': bench_name, 'source_type': 'other'}
-                )
+                source_data = _build_source_data(bench_name, source_url)
                 eval_results.append(
                     {
                         'evaluation_name': bench_name,
@@ -320,6 +312,52 @@ def tables_to_eee_records(
     return records
 
 
+_ALLOWED_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
+    {
+        'schema_version',
+        'evaluation_id',
+        'evaluation_timestamp',
+        'retrieved_timestamp',
+        'source_metadata',
+        'eval_library',
+        'model_info',
+        'evaluation_results',
+        'detailed_evaluation_results',
+    }
+)
+_VALID_SOURCE_TYPES = frozenset({'documentation', 'evaluation_run'})
+_VALID_EVAL_RELS = frozenset({'first_party', 'third_party', 'collaborative', 'other'})
+_VALID_DEPLOY_TYPES = frozenset({'self_deployed', 'externally_managed', 'unknown'})
+_VALID_AVAIL_TYPES = frozenset({'open_weights', 'closed_weights', 'unknown'})
+
+
+def _stringify_details(obj: Any) -> dict[str, str]:
+    if not isinstance(obj, dict):
+        return {}
+    return {str(k): str(v) for k, v in obj.items() if v is not None}
+
+
+def _build_source_data(bench_name: str, source_url: str) -> dict[str, Any]:
+    if source_url:
+        hf_match = re.match(
+            r'^https?://huggingface\.co/datasets/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)',
+            source_url.strip(),
+            re.IGNORECASE,
+        )
+        if hf_match:
+            return {
+                'dataset_name': bench_name,
+                'source_type': 'hf_dataset',
+                'hf_repo': hf_match.group(1),
+            }
+        return {
+            'dataset_name': bench_name,
+            'source_type': 'url',
+            'url': [source_url],
+        }
+    return {'dataset_name': bench_name, 'source_type': 'other'}
+
+
 def normalize_extracted_record(
     raw: dict[str, Any],
     *,
@@ -329,18 +367,18 @@ def normalize_extracted_record(
     retrieved_timestamp: str | None = None,
     schema_version: str | None = None,
 ) -> dict[str, Any]:
-    """Normalize an LLM-extracted dict into EEE v0.3.0 form without fabricating broken records."""
+    """Normalize an extracted dict into strict EEE v0.3.0 form without fabricating broken records."""
     rec = copy.deepcopy(raw)
     meta = item_meta or {}
     ts = retrieved_timestamp or str(int(time.time()))
     ver = schema_version or get_schema_version()
     effective_uid = submitter_uid or meta.get('submitter_uid')
 
-    # Never leave top-level submitter_id on the EEE record (EvaluationLog forbids extra keys).
+    # Never leave top-level extra keys (eval.schema.json has additionalProperties: false).
     rec.pop('submitter_id', None)
 
-    # Coerce compact partial LLM output (e.g. {'evaluation_id': 'robolab/m1/2026', 'score': 88.0})
-    # only when both model_info and evaluation_results are absent and a finite score is present.
+    # Coerce compact partial LLM/JSON output (e.g. {'evaluation_id': 'robolab/m1/2026', 'score': 88.0})
+    # when both model_info and evaluation_results are absent and a finite score is present.
     if 'model_info' not in rec and 'evaluation_results' not in rec and 'score' in rec:
         score_val = _parse_finite_score(rec.pop('score'))
         if score_val is not None:
@@ -352,34 +390,15 @@ def normalize_extracted_record(
                 or (parts[0] if parts else 'extracted_benchmark')
             )
             raw_model = (
-                str(rec.pop('model_name', '') or '').strip()
+                str(rec.pop('model_name', '') or rec.pop('model', '') or '').strip()
                 or (parts[1] if len(parts) >= 2 else 'extracted_model')
             )
-            developer = _infer_developer(raw_model)
+            developer = str(rec.pop('developer', '') or '').strip() or _infer_developer(raw_model)
             model_id = raw_model if '/' in raw_model else f'{developer}/{sanitize_filename(raw_model)}'
             lo, hi = _score_bounds(score_val)
-            source_data: dict[str, Any] = (
-                {
-                    'dataset_name': bench_name,
-                    'source_type': 'url',
-                    'url': [source_url],
-                }
-                if source_url
-                else {'dataset_name': bench_name, 'source_type': 'other'}
-            )
             rec.setdefault('schema_version', ver)
             rec.setdefault('retrieved_timestamp', ts)
             rec['evaluation_id'] = eval_id or f'{bench_name}/{model_id}/{ts}'
-            rec.setdefault(
-                'source_metadata',
-                {
-                    'source_type': 'documentation',
-                    'source_organization_name': _org_from_url(source_url),
-                    'evaluator_relationship': 'third_party',
-                    'additional_details': {},
-                },
-            )
-            rec.setdefault('eval_library', {'name': 'leagent_eee', 'version': '0.1.0'})
             rec['model_info'] = {
                 'name': raw_model,
                 'id': model_id,
@@ -392,7 +411,7 @@ def normalize_extracted_record(
             rec['evaluation_results'] = [
                 {
                     'evaluation_name': bench_name,
-                    'source_data': source_data,
+                    'source_data': _build_source_data(bench_name, source_url),
                     'metric_config': {
                         'metric_id': 'score',
                         'metric_name': 'score',
@@ -405,24 +424,121 @@ def normalize_extracted_record(
                 }
             ]
 
-    if isinstance(rec.get('source_metadata'), dict):
-        _inject_submitter_id(rec, str(effective_uid) if effective_uid else None)
+    # Strip unknown top-level keys only after compact coercion
+    for key in list(rec.keys()):
+        if key not in _ALLOWED_TOP_LEVEL_KEYS:
+            rec.pop(key, None)
 
+    # source_metadata compliance
+    sm = rec.get('source_metadata')
+    if not isinstance(sm, dict):
+        sm = {}
+        rec['source_metadata'] = sm
+    if sm.get('source_type') not in _VALID_SOURCE_TYPES:
+        sm['source_type'] = 'documentation'
+    if not str(sm.get('source_organization_name') or '').strip():
+        sm['source_organization_name'] = (
+            str(meta.get('source_organization_name') or '').strip()
+            or _org_from_url(source_url)
+        )
+    if sm.get('evaluator_relationship') not in _VALID_EVAL_RELS:
+        sm['evaluator_relationship'] = 'third_party'
+    sm['additional_details'] = _stringify_details(sm.get('additional_details'))
+    if effective_uid:
+        _inject_submitter_id(rec, str(effective_uid))
+
+    # eval_library compliance
+    el = rec.get('eval_library')
+    if not isinstance(el, dict):
+        el = {}
+        rec['eval_library'] = el
+    el['name'] = str(el.get('name') or 'leagent_eee').strip() or 'leagent_eee'
+    el['version'] = str(el.get('version') or '0.1.0').strip() or '0.1.0'
+    if 'additional_details' in el:
+        el['additional_details'] = _stringify_details(el.get('additional_details'))
+
+    # model_info compliance
     if isinstance(rec.get('model_info'), dict):
         mi = rec['model_info']
-        details = mi.get('additional_details')
-        if not isinstance(details, dict):
-            details = {}
-            mi['additional_details'] = details
-        details.setdefault('deployment_type', 'unknown')
-        details.setdefault('model_availability', 'unknown')
+        m_name = str(mi.get('name') or mi.get('id') or 'extracted_model').strip()
+        m_id = str(mi.get('id') or '').strip()
+        m_dev = str(mi.get('developer') or '').strip()
+        if not m_dev or m_dev.lower() == 'unknown':
+            m_dev = _infer_developer(m_name, m_id)
+        if not m_id:
+            m_id = f'{sanitize_filename(m_dev)}/{sanitize_filename(m_name) or "model"}'
+        mi['name'] = m_name
+        mi['id'] = m_id
+        mi['developer'] = m_dev
+        details = _stringify_details(mi.get('additional_details'))
+        if details.get('deployment_type') not in _VALID_DEPLOY_TYPES:
+            details['deployment_type'] = 'unknown'
+        if details.get('model_availability') not in _VALID_AVAIL_TYPES:
+            details['model_availability'] = 'unknown'
+        mi['additional_details'] = details
 
-    if isinstance(rec.get('eval_library'), dict):
-        rec['eval_library'].setdefault('name', 'leagent_eee')
-        rec['eval_library'].setdefault('version', '0.1.0')
+    # evaluation_results compliance
+    if isinstance(rec.get('evaluation_results'), list):
+        default_bench = (
+            str(meta.get('benchmark_name') or '').strip()
+            or str(meta.get('title') or '').strip()
+            or 'extracted_benchmark'
+        )
+        for er in rec['evaluation_results']:
+            if not isinstance(er, dict):
+                continue
+            eval_name = str(er.get('evaluation_name') or default_bench).strip() or default_bench
+            er['evaluation_name'] = eval_name
 
-    rec.setdefault('schema_version', ver)
-    rec.setdefault('retrieved_timestamp', ts)
+            sd = er.get('source_data')
+            if not isinstance(sd, dict) or sd.get('source_type') not in {'url', 'hf_dataset', 'other'}:
+                er['source_data'] = _build_source_data(eval_name, source_url)
+            else:
+                sd.setdefault('dataset_name', eval_name)
+                if sd.get('source_type') == 'url' and not sd.get('url'):
+                    if source_url:
+                        sd['url'] = [source_url]
+                    else:
+                        sd['source_type'] = 'other'
+                        sd.pop('url', None)
+
+            sc = er.get('score_details')
+            if not isinstance(sc, dict):
+                sc = {'score': 0.0}
+                er['score_details'] = sc
+            parsed_score = _parse_finite_score(sc.get('score'))
+            if parsed_score is not None:
+                sc['score'] = parsed_score
+            if 'details' in sc:
+                sc['details'] = _stringify_details(sc.get('details'))
+
+            mc = er.get('metric_config')
+            if not isinstance(mc, dict):
+                mc = {}
+                er['metric_config'] = mc
+            if not isinstance(mc.get('lower_is_better'), bool):
+                mc['lower_is_better'] = False
+            mc.setdefault('score_type', 'continuous')
+            if mc.get('score_type') == 'continuous':
+                s_for_bounds = parsed_score if parsed_score is not None else 0.0
+                lo, hi = _score_bounds(s_for_bounds)
+                if mc.get('min_score') is None:
+                    mc['min_score'] = lo
+                if mc.get('max_score') is None:
+                    mc['max_score'] = hi
+
+    rec['schema_version'] = ver
+    rec['retrieved_timestamp'] = str(rec.get('retrieved_timestamp') or ts)
+    if not str(rec.get('evaluation_id') or '').strip():
+        bench = default_bench if isinstance(rec.get('evaluation_results'), list) else 'eval'
+        if isinstance(rec.get('evaluation_results'), list) and rec['evaluation_results']:
+            bench = str(rec['evaluation_results'][0].get('evaluation_name') or bench)
+        mid = (
+            str(rec['model_info'].get('id'))
+            if isinstance(rec.get('model_info'), dict) and rec['model_info'].get('id')
+            else 'unknown/model'
+        )
+        rec['evaluation_id'] = f'{bench}/{mid}/{rec["retrieved_timestamp"]}'
     return rec
 
 
@@ -435,3 +551,46 @@ def extract_record_list(parsed: Any) -> list[dict[str, Any]]:
     if isinstance(parsed, list):
         return [r for r in parsed if isinstance(r, dict)]
     return []
+
+
+def structured_json_to_eee_records(
+    raw_rows: list[dict[str, Any]],
+    *,
+    source_url: str = '',
+    item_meta: dict[str, Any] | None = None,
+    retrieved_timestamp: str | None = None,
+    schema_version: str | None = None,
+) -> list[dict[str, Any]]:
+    """Convert structured JSON/JSONL objects (EEE or flat leaderboard rows) to EEE v0.3.0."""
+    if not raw_rows:
+        return []
+    first = raw_rows[0]
+    if 'evaluation_results' in first and 'model_info' in first:
+        return [
+            normalize_extracted_record(
+                row,
+                source_url=source_url,
+                item_meta=item_meta,
+                retrieved_timestamp=retrieved_timestamp,
+                schema_version=schema_version,
+            )
+            for row in raw_rows
+        ]
+    headers = list(dict.fromkeys(k for row in raw_rows for k in row.keys()))
+    from leagent_eee.extract.sheet_walker import ExtractedTable, map_columns_deterministic
+
+    mapping = map_columns_deterministic(headers)
+    tbl = ExtractedTable(
+        tab_name='JSON',
+        block_path='JSON#b0.s0',
+        headers=headers,
+        rows=raw_rows,
+        column_mapping=mapping,
+    )
+    return tables_to_eee_records(
+        [tbl],
+        source_url=source_url,
+        item_meta=item_meta,
+        retrieved_timestamp=retrieved_timestamp,
+        schema_version=schema_version,
+    )
