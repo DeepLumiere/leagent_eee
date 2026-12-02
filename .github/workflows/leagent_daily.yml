@@ -16,6 +16,9 @@ on:
         default: 'gemini'
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   daily-run:
     runs-on: ubuntu-latest
@@ -28,6 +31,8 @@ jobs:
       LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -37,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pydantic jsonschema pyyaml httpx huggingface_hub google-genai gradio_client
+          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai gradio_client
 
       - name: Run leagent_eee daily pipeline
         run: |
