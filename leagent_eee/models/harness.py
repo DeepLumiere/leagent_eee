@@ -10,25 +10,45 @@ from every_eval_ever.schema import get_schema_version, schema_json
 
 RECORD_TEMPLATE: dict[str, Any] = {
     'schema_version': '0.3.0',
-    'evaluation_id': '<benchmark>/<model_id>/<timestamp>',
-    'evaluation_timestamp': 'YYYY-MM-DDTHH:MM:SSZ',
-    'retrieved_timestamp': 'YYYY-MM-DDTHH:MM:SSZ',
+    'evaluation_id': '<benchmark>/<developer/model>/<unix_epoch>',
+    'evaluation_timestamp': '<YYYY-MM-DDTHH:MM:SSZ>',
+    'retrieved_timestamp': '<unix_epoch_seconds_str>',
     'source_metadata': {
         'source_name': '<source_name>',
         'source_type': 'documentation',
         'source_organization_name': '<organization>',
         'source_organization_url': '<url>',
         'evaluator_relationship': 'third_party',
+        'additional_details': {},
     },
     'eval_library': {'name': 'leagent_eee', 'version': '0.1.0'},
-    'model_info': {'name': '<model_name>', 'id': '<developer/model>', 'developer': '<developer>'},
+    'model_info': {
+        'name': '<model_name>',
+        'id': '<developer/model>',
+        'developer': '<developer>',
+        'additional_details': {
+            'deployment_type': 'unknown',
+            'model_availability': 'unknown',
+        },
+    },
     'evaluation_results': [
         {
             'evaluation_name': '<benchmark_name>',
+            'source_data': {
+                'dataset_name': '<benchmark_name>',
+                'source_type': 'url',
+                'url': ['<source_url>'],
+            },
             'metric_config': {
                 'evaluation_description': '<description>',
+                'metric_id': '<canonical_metric_id>',
+                'metric_name': '<metric_display_name>',
+                'metric_kind': 'accuracy',
+                'metric_unit': 'proportion',
                 'lower_is_better': False,
                 'score_type': 'continuous',
+                'min_score': 0.0,
+                'max_score': 1.0,
             },
             'score_details': {'score': 0.0},
         }
@@ -36,22 +56,36 @@ RECORD_TEMPLATE: dict[str, Any] = {
 }
 
 ADAPTER_TEMPLATE = '''\
-"""Auto-generated EEE adapter skeleton for {benchmark_name}."""
+"""Auto-generated EEE adapter for {benchmark_name}."""
 from __future__ import annotations
+
 import argparse
+import json
+import uuid
+from pathlib import Path
+
 
 def emit_source_version() -> str:
     return "{source_version}"
 
-def main() -> int:
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="{benchmark_name} EEE adapter")
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--emit-source-version", action="store_true")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.emit_source_version:
         print(emit_source_version())
         return 0
+    out_root = Path(args.output_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    # Write validated records at <output-dir>/<developer>/<model>/<uuid4>.json
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
