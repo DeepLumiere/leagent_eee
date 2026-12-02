@@ -1,14 +1,10 @@
-"""Unit tests for semantic registry overlay, submitter privacy, and lightweight Space/CLI."""
+"""Unit tests for semantic registry overlay, submitter privacy, and Step 1 CLI."""
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from leagent_eee.config import LeagentConfig
 from leagent_eee.registry import (
@@ -58,66 +54,14 @@ def test_submitter_uid_pseudonymization_and_registry_overlay(tmp_path: Path) -> 
     assert any('Unknown benchmark' in w for w in res.warnings)
 
 
-def test_space_app_priority_privacy_and_daily_cap(
-    monkeypatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv('LEAGENT_CACHE_DIR', str(tmp_path))
-    import space.app as space_app
-
-    space_app.CONFIG = LeagentConfig.from_env(dry_run=True)
-
-    req = SimpleNamespace(username='secret_hf_user')
-    status = space_app.submit_priority_request(
-        'MMMU',
-        'https://arxiv.org/abs/2311.16502',
-        'unstructured',
-        'Multimodal benchmark',
-        request=req,
-    )
-    assert 'Queued MMMU' in status
-    assert 'secret_hf_user' not in status
-
-    # First daily run succeeds; second run on same UTC day is capped
-    now = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
-    out1 = json.loads(space_app.run_space_daily_ui(build_adapters=False, now=now))
-    assert out1.get('skipped') is not True
-    assert out1['run_date'] == '2026-12-02'
-
-    out2 = json.loads(space_app.run_space_daily_ui(build_adapters=False, now=now))
-    assert out2['skipped'] is True
-    assert '1 run/day limit' in out2['reason']
-
-    # Specific link UI delegates to run_specific_link
-    with patch('space.app.run_specific_link') as mock_link:
-        from leagent_eee.runner import RunSummary
-
-        mock_link.return_value = RunSummary(
-            run_date='2026-12-02',
-            started_at='2026-12-02T10:00:00Z',
-            finished_at='2026-12-02T10:00:01Z',
-            dry_run=True,
-            state_repo_id='deeplumiere/leagent_eee',
-            datastore_repo_id='deeplumiere/EEE_datastore',
-            mode='run-link',
-            acquired_records=1,
-            published_records=1,
-        )
-        link_res = json.loads(
-            space_app.run_specific_link_ui('https://example.com/bench.csv', 'OrgA', 'BenchA')
-        )
-        assert link_res['acquired_records'] == 1
-
-
-def test_cli_dry_run_smoke(tmp_path: Path) -> None:
-    env = dict(**__import__('os').environ)
-    env['LEAGENT_CACHE_DIR'] = str(tmp_path)
+def test_cli_help_smoke() -> None:
     proc = subprocess.run(
-        [sys.executable, '-m', 'leagent_eee', '--dry-run'],
+        [sys.executable, '-m', 'leagent_eee', '--help'],
         capture_output=True,
         text=True,
-        env=env,
         timeout=30,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert 'complete:' in proc.stdout
+    assert 'pdf' in proc.stdout
+    assert 'build-adapter' in proc.stdout

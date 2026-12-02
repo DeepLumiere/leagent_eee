@@ -29,6 +29,16 @@ def _try_parse_json(text: str) -> dict[str, Any] | list[Any] | None:
         if isinstance(parsed, (dict, list)):
             return parsed
     except json.JSONDecodeError:
+        for start_ch, end_ch in (('{', '}'), ('[', ']')):
+            lo = stripped.find(start_ch)
+            hi = stripped.rfind(end_ch)
+            if lo != -1 and hi > lo:
+                try:
+                    parsed = json.loads(stripped[lo : hi + 1])
+                    if isinstance(parsed, (dict, list)):
+                        return parsed
+                except json.JSONDecodeError:
+                    continue
         return None
     return None
 

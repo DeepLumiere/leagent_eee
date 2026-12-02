@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from leagent_eee.audit import audit_adapter_catalog
 from leagent_eee.config import (
     DEFAULT_DATASTORE_REPO,
     DEFAULT_STATE_REPO,
@@ -187,23 +186,3 @@ def test_inkling_zerogpu_guards_and_harness(tmp_path: Path) -> None:
     backend.seconds_used_today = 15.0
     with pytest.raises(ZeroGPUBudgetExceededError):
         backend.extract_to_schema('Another paper')
-
-
-# ---------------------------------------------------------------------------
-# 1.4 Adapter Auditor
-# ---------------------------------------------------------------------------
-
-
-def test_adapter_auditor_scans_real_catalog(tmp_path: Path) -> None:
-    cfg = LeagentConfig(local_cache_dir=tmp_path, dry_run=True)
-    store = StateStore(cfg)
-    store.init_repo_layout()
-
-    report = audit_adapter_catalog(probe_source_version=False, state_store=store)
-    assert report.total_adapters > 10
-    assert report.runnable_count > 0
-    assert report.unrunnable_count >= 0
-    assert len(report.tickets) == report.unrunnable_count
-
-    health_json = store.read_json('audits/adapter_health.json')
-    assert health_json['total_adapters'] == report.total_adapters

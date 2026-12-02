@@ -201,11 +201,17 @@ class StateStore:
     def _get_api(self) -> Any | None:
         if self.api is not None:
             return self.api
-        if self.config.dry_run or not self.config.hf_token:
+        if self.config.dry_run:
             return None
-        from huggingface_hub import HfApi
+        from huggingface_hub import HfApi, get_token
 
-        self.api = HfApi(token=self.config.hf_token)
+        token = self.config.hf_token or get_token()
+        if not token:
+            raise RuntimeError(
+                'HF_TOKEN is not set and no cached Hugging Face token was found. '
+                'Run `hf auth login` or set $env:HF_TOKEN.'
+            )
+        self.api = HfApi(token=token)
         return self.api
 
     def _local_path(self, rel_path: str) -> Path:
@@ -395,11 +401,17 @@ class DatastoreSync:
     def _get_api(self) -> Any | None:
         if self.api is not None:
             return self.api
-        if self.config.dry_run or not self.config.hf_token:
+        if self.config.dry_run:
             return None
-        from huggingface_hub import HfApi
+        from huggingface_hub import HfApi, get_token
 
-        self.api = HfApi(token=self.config.hf_token)
+        token = self.config.hf_token or get_token()
+        if not token:
+            raise RuntimeError(
+                'HF_TOKEN is not set and no cached Hugging Face token was found. '
+                'Run `hf auth login` or set $env:HF_TOKEN.'
+            )
+        self.api = HfApi(token=token)
         return self.api
 
     def stage_record(self, rel_path: str, record: dict[str, Any]) -> Path:

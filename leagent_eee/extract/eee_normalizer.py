@@ -528,7 +528,8 @@ def normalize_extracted_record(
                     mc['max_score'] = hi
 
     rec['schema_version'] = ver
-    rec['retrieved_timestamp'] = str(rec.get('retrieved_timestamp') or ts)
+    raw_ts = str(rec.get('retrieved_timestamp') or '').strip()
+    rec['retrieved_timestamp'] = raw_ts if raw_ts.isdigit() else ts
     if not str(rec.get('evaluation_id') or '').strip():
         bench = default_bench if isinstance(rec.get('evaluation_results'), list) else 'eval'
         if isinstance(rec.get('evaluation_results'), list) and rec['evaluation_results']:
