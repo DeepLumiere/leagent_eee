@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 import gradio as gr
+import httpx
 
 try:
     import spaces  # type: ignore[import-not-found]
@@ -24,7 +27,7 @@ except ImportError:  # Local non-ZeroGPU fallback
 from leagent_eee.config import LeagentConfig
 from leagent_eee.models.harness import build_default_harness_context
 from leagent_eee.registry.overlay import RegistryOverlay
-from leagent_eee.state.hf_sync import DatastoreSync, StateStore
+from leagent_eee.state.hf_sync import StateStore
 
 CONFIG = LeagentConfig.from_env()
 HARNESS = build_default_harness_context(
@@ -32,17 +35,84 @@ HARNESS = build_default_harness_context(
     datastore_repo_id=CONFIG.datastore_repo_id,
 )
 
-_MODEL_PIPELINE: Any = None
+_MODEL_CALLABLE: Any = None
+_MAX_FETCH_CHARS = 24_000
+
+
+def _strip_html(raw_html: str) -> str:
+    text = re.sub(r'<script[^>]*>.*?</script>', ' ', raw_html, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<style[^>]*>.*?</style>', ' ', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<[^>]+>', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def _resolve_source_text(source_input: str) -> str:
+    """If ``source_input`` is a URL (PDF or webpage), fetch and extract text."""
+    stripped = source_input.strip()
+    if not re.match(r'^https?://', stripped, re.IGNORECASE):
+        return source_input
+
+    resp = httpx.get(stripped, follow_redirects=True, timeout=30.0)
+    resp.raise_for_status()
+    content_type = resp.headers.get('content-type', '').lower()
+
+    if 'pdf' in content_type or stripped.lower().split('?')[0].endswith('.pdf'):
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(resp.content))
+        pages_text = [page.extract_text() or '' for page in reader.pages[:25]]
+        extracted = '\n\n'.join(p for p in pages_text if p.strip())
+        if not extracted.strip():
+            raise ValueError(f'PDF at {stripped} yielded no extractable text.')
+        return f'Source URL: {stripped}\n\n{extracted[:_MAX_FETCH_CHARS]}'
+
+    return f'Source URL: {stripped}\n\n{_strip_html(resp.text)[:_MAX_FETCH_CHARS]}'
+
+
+def _strip_code_fences(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith('```'):
+        cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned)
+        cleaned = re.sub(r'\s*```$', '', cleaned)
+    return cleaned.strip()
 
 
 def _get_inkling_pipeline() -> Any:
-    global _MODEL_PIPELINE
-    if _MODEL_PIPELINE is None:
-        from transformers import pipeline
+    """Load Inkling-2-Mini via AutoProcessor + AutoModelForMultimodalLM."""
+    global _MODEL_CALLABLE
+    if _MODEL_CALLABLE is None:
+        import torch
+        from transformers import AutoProcessor
+
+        try:
+            from transformers import AutoModelForMultimodalLM as _AutoMM
+        except ImportError:
+            from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
 
         model_id = os.environ.get('INKLING_MODEL_ID', 'thinkingmachines/Inkling-2-Mini')
-        _MODEL_PIPELINE = pipeline('text-generation', model=model_id, device_map='auto')
-    return _MODEL_PIPELINE
+        processor = AutoProcessor.from_pretrained(model_id)
+        model = _AutoMM.from_pretrained(model_id, torch_dtype=torch.bfloat16)
+
+        def _run_mm(prompt: str, max_new_tokens: int = 1024, **_: Any) -> list[dict[str, str]]:
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            if next(model.parameters()).device.type != device:
+                model.to(device)
+            messages = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}]
+            inputs = processor.apply_chat_template(
+                messages,
+                add_generation_prompt=True,
+                tokenize=True,
+                return_dict=True,
+                return_tensors='pt',
+            ).to(model.device)
+            prompt_len = inputs['input_ids'].shape[-1]
+            with torch.inference_mode():
+                out_ids = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+            decoded = processor.decode(out_ids[0][prompt_len:], skip_special_tokens=True)
+            return [{'generated_text': prompt + decoded}]
+
+        _MODEL_CALLABLE = _run_mm
+    return _MODEL_CALLABLE
 
 
 @spaces.GPU(duration=120)
@@ -56,19 +126,24 @@ def run_inkling_extraction(
     if not source_input or not source_input.strip():
         return json.dumps({'error': 'source_input is required'}, indent=2)
 
+    try:
+        resolved_source = _resolve_source_text(source_input)
+    except Exception as exc:
+        return json.dumps({'error': f'Failed to fetch source: {exc}'}, indent=2)
+
     harness_payload = json.loads(harness_json) if harness_json.strip() else HARNESS.to_payload()
     template_str = json.dumps(harness_payload.get('record_template', HARNESS.record_template), indent=2)
     prompt = (
         f'{system_prompt or "You are an EveryEvalEver v0.3.0 extraction agent."}\n'
         f'Schema version: {harness_payload.get("schema_version", HARNESS.schema_version)}\n'
         f'Template:\n{template_str}\n\n'
-        f'Source:\n{source_input}\n\n'
+        f'Source:\n{resolved_source}\n\n'
         'Return valid JSON only:'
     )
 
     pipe = _get_inkling_pipeline()
     outputs = pipe(prompt, max_new_tokens=1024, do_sample=False)
-    generated = outputs[0]['generated_text'][len(prompt):].strip()
+    generated = _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
 
     # Pseudonymize HF OAuth user if present (never expose HF username in EEE_datastore)
     submitter_uid = None
@@ -81,7 +156,13 @@ def run_inkling_extraction(
     try:
         parsed = json.loads(generated)
         if submitter_uid and isinstance(parsed, dict):
-            parsed['submitter_id'] = submitter_uid
+            sm = parsed.get('source_metadata')
+            if isinstance(sm, dict):
+                details = sm.setdefault('additional_details', {})
+                if isinstance(details, dict):
+                    details['submitter_id'] = submitter_uid
+            else:
+                parsed['submitter_id'] = submitter_uid
         return json.dumps(parsed, indent=2, ensure_ascii=False)
     except json.JSONDecodeError:
         return generated
