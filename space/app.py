@@ -37,7 +37,22 @@ HARNESS = build_default_harness_context(
 )
 
 _MODEL_CALLABLE: Any = None
-_MAX_FETCH_CHARS = 24_000
+_MAX_FETCH_CHARS = 12_000
+_LOCAL_MODEL_DIR: str | None = None
+_PRELOADED_PROCESSOR: Any = None
+
+
+def _ensure_model_downloaded() -> tuple[str, Any]:
+    """Download model weights & processor on CPU outside the @spaces.GPU timer."""
+    global _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR
+    model_id = os.environ.get('INKLING_MODEL_ID', 'thinkingmachines/Inkling-2-Mini')
+    if _LOCAL_MODEL_DIR is None:
+        from huggingface_hub import snapshot_download
+        from transformers import AutoProcessor
+
+        _LOCAL_MODEL_DIR = snapshot_download(repo_id=model_id)
+        _PRELOADED_PROCESSOR = AutoProcessor.from_pretrained(_LOCAL_MODEL_DIR)
+    return _LOCAL_MODEL_DIR, _PRELOADED_PROCESSOR
 
 
 def _strip_html(raw_html: str) -> str:
@@ -83,18 +98,16 @@ def _get_inkling_pipeline() -> Any:
     global _MODEL_CALLABLE
     if _MODEL_CALLABLE is None:
         import torch
-        from transformers import AutoProcessor
 
         try:
             from transformers import AutoModelForMultimodalLM as _AutoMM
         except ImportError:
             from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
 
-        model_id = os.environ.get('INKLING_MODEL_ID', 'thinkingmachines/Inkling-2-Mini')
-        processor = AutoProcessor.from_pretrained(model_id)
-        model = _AutoMM.from_pretrained(model_id, device_map='auto')
+        local_dir, processor = _ensure_model_downloaded()
+        model = _AutoMM.from_pretrained(local_dir, device_map='auto', low_cpu_mem_usage=True)
 
-        def _run_mm(prompt: str, max_new_tokens: int = 1024, **_: Any) -> list[dict[str, str]]:
+        def _run_mm(prompt: str, max_new_tokens: int = 768, **_: Any) -> list[dict[str, str]]:
             messages = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}]
             inputs = processor.apply_chat_template(
                 messages,
@@ -113,7 +126,13 @@ def _get_inkling_pipeline() -> Any:
     return _MODEL_CALLABLE
 
 
-@spaces.GPU(duration=120)
+@spaces.GPU(duration=180)
+def _run_inkling_on_gpu(prompt: str) -> str:
+    pipe = _get_inkling_pipeline()
+    outputs = pipe(prompt, max_new_tokens=768)
+    return _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
+
+
 def run_inkling_extraction(
     source_input: str,
     harness_json: str = '',
@@ -140,9 +159,14 @@ def run_inkling_extraction(
     )
 
     try:
-        pipe = _get_inkling_pipeline()
-        outputs = pipe(prompt, max_new_tokens=1024)
-        generated = _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
+        # Pre-download weights on CPU before entering @spaces.GPU so ZeroGPU
+        # quota/timeout is not burned on HuggingFace Hub downloads.
+        if _MODEL_CALLABLE is None and not hasattr(_get_inkling_pipeline, 'mock_calls'):
+            try:
+                _ensure_model_downloaded()
+            except Exception:
+                pass
+        generated = _run_inkling_on_gpu(prompt)
     except Exception as exc:
         return json.dumps(
             {
