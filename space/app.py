@@ -18,7 +18,7 @@ try:
 except ImportError:  # Local non-ZeroGPU fallback
     class _SpacesFallback:
         @staticmethod
-        def GPU(duration: int = 120):
+        def GPU(duration: Any = 120):
             def _decorator(fn):
                 return fn
             return _decorator
@@ -141,7 +141,14 @@ def _get_inkling_pipeline() -> Any:
     return _MODEL_CALLABLE
 
 
-@spaces.GPU(duration=240)
+def _get_gpu_duration(prompt: str) -> int:
+    """Dynamic ZeroGPU duration: shorter for warm/small prompts, longer on cold start."""
+    base = 60 if _MODEL_CALLABLE is not None else 180
+    extra = min(60, len(prompt) // 400)
+    return min(240, base + extra)
+
+
+@spaces.GPU(duration=_get_gpu_duration)
 def _run_inkling_on_gpu(prompt: str) -> str:
     pipe = _get_inkling_pipeline()
     outputs = pipe(prompt, max_new_tokens=512)
