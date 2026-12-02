@@ -105,7 +105,12 @@ def _get_inkling_pipeline() -> Any:
             from transformers import AutoModelForImageTextToText as _AutoMM  # type: ignore[no-redef]
 
         local_dir, processor = _ensure_model_downloaded()
-        model = _AutoMM.from_pretrained(local_dir, device_map='auto', low_cpu_mem_usage=True)
+        model = _AutoMM.from_pretrained(
+            local_dir,
+            device_map='auto',
+            torch_dtype='auto',
+            low_cpu_mem_usage=True,
+        )
 
         def _run_mm(prompt: str, max_new_tokens: int = 768, **_: Any) -> list[dict[str, str]]:
             messages = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}]
@@ -126,7 +131,7 @@ def _get_inkling_pipeline() -> Any:
     return _MODEL_CALLABLE
 
 
-@spaces.GPU(duration=180)
+@spaces.GPU(duration=120)
 def _run_inkling_on_gpu(prompt: str) -> str:
     pipe = _get_inkling_pipeline()
     outputs = pipe(prompt, max_new_tokens=768)
