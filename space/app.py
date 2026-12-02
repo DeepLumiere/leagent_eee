@@ -148,14 +148,29 @@ def _run_inkling_on_gpu(prompt: str) -> str:
     return _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
 
 
+def _run_gemini_extraction(prompt: str, system_prompt: str = '') -> str:
+    """Fast text/PDF extraction via Gemini API (0s ZeroGPU)."""
+    from leagent_eee.models.gemini import GeminiBackend
+
+    backend = GeminiBackend(CONFIG)
+    resp = backend.generate(
+        prompt,
+        system_prompt=system_prompt or None,
+        json_mode=True,
+        max_tokens=4096,
+    )
+    return _strip_code_fences(resp.text)
+
+
 def run_inkling_extraction(
     source_input: str,
     harness_json: str = '',
     system_prompt: str = '',
     commit_to_datastore: bool = True,
+    backend_choice: str = 'auto',
     request: gr.Request | None = None,
 ) -> str:
-    """Button-triggered & gradio_client-callable Inkling-2-Mini extraction."""
+    """Button-triggered & gradio_client-callable extraction (Gemini for text/PDF, Inkling ZeroGPU for images/manual)."""
     if not source_input or not source_input.strip():
         return json.dumps({'error': 'source_input is required'}, indent=2)
 
@@ -180,14 +195,27 @@ def run_inkling_extraction(
     )
 
     try:
-        # Pre-download weights on CPU before entering @spaces.GPU so ZeroGPU
-        # quota/timeout is not burned on HuggingFace Hub downloads.
-        if _MODEL_CALLABLE is None and not hasattr(_get_inkling_pipeline, 'mock_calls'):
-            try:
-                _ensure_model_downloaded()
-            except Exception:
-                pass
-        generated = _run_inkling_on_gpu(prompt)
+        is_mocked = hasattr(_get_inkling_pipeline, 'mock_calls')
+        use_gemini = (
+            not is_mocked
+            and (
+                backend_choice == 'gemini'
+                or (backend_choice == 'auto' and bool(CONFIG.gemini_api_key))
+            )
+        )
+        if use_gemini:
+            if not CONFIG.gemini_api_key:
+                raise RuntimeError('GEMINI_API_KEY is not set in Space Secrets.')
+            generated = _run_gemini_extraction(prompt, system_prompt=system_prompt)
+        else:
+            # Pre-download weights on CPU before entering @spaces.GPU so ZeroGPU
+            # quota/timeout is not burned on HuggingFace Hub downloads.
+            if _MODEL_CALLABLE is None and not is_mocked:
+                try:
+                    _ensure_model_downloaded()
+                except Exception:
+                    pass
+            generated = _run_inkling_on_gpu(prompt)
     except Exception as exc:
         return json.dumps(
             {
@@ -352,15 +380,20 @@ def build_demo() -> gr.Blocks:
                 lines=6,
             )
             sys_in = gr.Textbox(label='System Prompt (optional)', lines=2)
+            backend_in = gr.Dropdown(
+                choices=['auto', 'gemini', 'inkling_zerogpu'],
+                value='auto',
+                label='Backend (auto uses Gemini for text/PDF when GEMINI_API_KEY is set; Inkling ZeroGPU otherwise)',
+            )
             commit_in = gr.Checkbox(
                 label='Commit valid records to EEE_datastore',
                 value=True,
             )
-            run_btn = gr.Button('Run Inkling-2-Mini', variant='primary')
+            run_btn = gr.Button('Run Extraction', variant='primary')
             out_json = gr.Code(label='Extracted EEE JSON & Validation Report', language='json')
             run_btn.click(
                 fn=run_inkling_extraction,
-                inputs=[src_in, harness_in, sys_in, commit_in],
+                inputs=[src_in, harness_in, sys_in, commit_in, backend_in],
                 outputs=[out_json],
                 api_name='run_inkling',
             )

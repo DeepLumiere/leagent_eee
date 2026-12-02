@@ -1,5 +1,6 @@
 gradio>=5.0.0
 huggingface_hub>=0.26.0
+google-genai>=1.0.0
 pydantic>=2.7.0
 jsonschema>=4.22.0
 pyyaml>=6.0.1
