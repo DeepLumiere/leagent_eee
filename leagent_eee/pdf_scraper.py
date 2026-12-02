@@ -13,10 +13,12 @@ from typing import Any
 
 import httpx
 
+from every_eval_ever.helpers.eval_card_registry import Registry
 from every_eval_ever.schema import get_schema_version
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.config import LeagentConfig
 from leagent_eee.extract.eee_normalizer import (
+    canonicalize_with_entity_registry,
     extract_record_list,
     normalize_extracted_record,
     stage_path_for_record,
@@ -24,7 +26,8 @@ from leagent_eee.extract.eee_normalizer import (
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
 from leagent_eee.models.harness import RECORD_TEMPLATE
-from leagent_eee.state.hf_sync import DatastoreSync
+from leagent_eee.registry.overlay import RegistryOverlay
+from leagent_eee.state.hf_sync import DatastoreSync, StateStore
 
 _PLACEHOLDER_RE = re.compile(r'<[a-zA-Z0-9_/-]+>')
 _MAX_PDF_PAGES = 80
@@ -222,6 +225,10 @@ def scrape_pdf_to_eee(
         )
 
     datastore = DatastoreSync(cfg)
+    store = StateStore(cfg)
+    store.init_repo_layout()
+    overlay = RegistryOverlay(store)
+    entity_registry = Registry(enabled=True, live=not cfg.dry_run)
     result = PdfScrapeResult(source=pdf_url_or_path, pages_read=pages_read)
     staged_pairs: list[tuple[str, Path, dict[str, Any]]] = []
 
@@ -236,6 +243,7 @@ def scrape_pdf_to_eee(
             retrieved_timestamp=ts,
             schema_version=schema_ver,
         )
+        canonicalize_with_entity_registry(norm, registry=entity_registry)
         for rec in split_record_by_benchmark(norm):
             if _has_placeholder_values(rec):
                 result.errors.append(
@@ -261,7 +269,9 @@ def scrape_pdf_to_eee(
             repo_path=rel_path,
             available_files=available_files,
             run_semantic_checks=True,
-            registry_check=False,
+            registry_check=True,
+            registry_overlay=overlay,
+            stage_unknown_registry=True,
         )
         result.validation_reports.append(
             {

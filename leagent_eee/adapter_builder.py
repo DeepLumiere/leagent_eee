@@ -18,13 +18,16 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from every_eval_ever.helpers.eval_card_registry import Registry
 from every_eval_ever.schema import get_schema_version
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.config import LeagentConfig
+from leagent_eee.extract.eee_normalizer import canonicalize_with_entity_registry
 from leagent_eee.leaderboard_crawler import discover_leaderboard_structure
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
 from leagent_eee.models.harness import RECORD_TEMPLATE
+from leagent_eee.registry.overlay import RegistryOverlay
 from leagent_eee.state.hf_sync import DatastoreSync, StateStore
 
 _GSHEET_RE = re.compile(
@@ -232,11 +235,17 @@ def build_adapter_from_structured_source(
             result.errors.append('adapter_produced_zero_files')
             return result
 
+        store = StateStore(cfg)
+        store.init_repo_layout()
+        overlay = RegistryOverlay(store)
+        entity_registry = Registry(enabled=True, live=not cfg.dry_run)
+
         staged: list[tuple[str, Path]] = []
         for jf in json_files:
             rel_under_out = jf.relative_to(out_dir).as_posix()
             repo_rel = rel_under_out if rel_under_out.startswith('data/') else f'data/{rel_under_out}'
             raw_rec = json.loads(jf.read_text(encoding='utf-8'))
+            canonicalize_with_entity_registry(raw_rec, registry=entity_registry)
             staged_path = datastore.stage_record(repo_rel, raw_rec)
             staged.append((repo_rel, staged_path))
 
@@ -247,7 +256,9 @@ def build_adapter_from_structured_source(
                 repo_path=repo_rel,
                 available_files=available,
                 run_semantic_checks=True,
-                registry_check=False,
+                registry_check=True,
+                registry_overlay=overlay,
+                stage_unknown_registry=True,
             )
             result.validation_reports.append(
                 {

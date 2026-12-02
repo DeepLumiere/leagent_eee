@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
+from every_eval_ever.helpers.eval_card_registry import Registry
 from every_eval_ever.helpers.io import (
     datastore_repo_file_path,
     sanitize_filename,
@@ -540,6 +541,55 @@ def normalize_extracted_record(
             else 'unknown/model'
         )
         rec['evaluation_id'] = f'{bench}/{mid}/{rec["retrieved_timestamp"]}'
+    return rec
+
+
+def canonicalize_with_entity_registry(
+    rec: dict[str, Any],
+    *,
+    registry: Registry | None = None,
+    live: bool = False,
+) -> dict[str, Any]:
+    """Canonicalize org, benchmark, metric, and harness IDs against eval-entity-registry."""
+    reg = registry or Registry(enabled=True, live=live)
+
+    if isinstance(rec.get('model_info'), dict):
+        dev = rec['model_info'].get('developer')
+        if isinstance(dev, str) and dev.strip():
+            org_res = reg.org(dev)
+            if org_res.canonical_id:
+                rec['model_info']['developer'] = org_res.canonical_id
+
+    if isinstance(rec.get('eval_library'), dict):
+        lib_name = rec['eval_library'].get('name')
+        if isinstance(lib_name, str) and lib_name.strip():
+            h_res = reg.harness(lib_name)
+            if h_res.canonical_id:
+                rec['eval_library']['name'] = h_res.canonical_id
+
+    if isinstance(rec.get('evaluation_results'), list):
+        for er in rec['evaluation_results']:
+            if not isinstance(er, dict):
+                continue
+            b_name = er.get('evaluation_name')
+            if isinstance(b_name, str) and b_name.strip():
+                b_res = reg.benchmark(b_name)
+                if b_res.canonical_id:
+                    er['evaluation_name'] = b_res.canonical_id
+            mc = er.get('metric_config')
+            if isinstance(mc, dict):
+                m_key = str(mc.get('metric_id') or mc.get('metric_name') or '').strip()
+                if m_key:
+                    m_res = reg.metric(m_key)
+                    if m_res.canonical_id:
+                        mc['metric_id'] = m_res.canonical_id
+                    if isinstance(m_res.record, dict):
+                        if 'lower_is_better' in m_res.record and mc.get('lower_is_better') is None:
+                            mc['lower_is_better'] = bool(m_res.record['lower_is_better'])
+                        if m_res.record.get('min_score') is not None and mc.get('min_score') is None:
+                            mc['min_score'] = m_res.record['min_score']
+                        if m_res.record.get('max_score') is not None and mc.get('max_score') is None:
+                            mc['max_score'] = m_res.record['max_score']
     return rec
 
 
