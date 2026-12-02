@@ -114,6 +114,43 @@ class GeminiBackend(ModelBackend):
             latency_s=latency,
         )
 
+    def generate_from_pdf_bytes(
+        self,
+        pdf_bytes: bytes,
+        prompt: str,
+        *,
+        system: str | None = None,
+        json_schema: dict[str, Any] | None = None,
+    ) -> ModelResponse:
+        """Send raw PDF bytes natively to Gemini so tables and multi-page layouts are preserved."""
+        from google.genai import types
+
+        client = self._get_client()
+        t0 = time.perf_counter()
+        pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type='application/pdf')
+        config_kwargs: dict[str, Any] = {}
+        if system:
+            config_kwargs['system_instruction'] = system
+        if json_schema is not None:
+            config_kwargs['response_mime_type'] = 'application/json'
+
+        gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+        resp = client.models.generate_content(
+            model=self.model_id,
+            contents=[pdf_part, prompt],
+            config=gen_config,
+        )
+        latency = time.perf_counter() - t0
+        text = getattr(resp, 'text', '') or ''
+        parsed = _try_parse_json(text) if json_schema is not None else None
+        return ModelResponse(
+            text=text,
+            model_id=self.model_id,
+            backend=self.name,
+            parsed=parsed,
+            latency_s=latency,
+        )
+
     def extract_to_schema(
         self,
         source_text: str,

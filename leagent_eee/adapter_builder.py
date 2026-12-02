@@ -21,6 +21,7 @@ import httpx
 from every_eval_ever.schema import get_schema_version
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.config import LeagentConfig
+from leagent_eee.leaderboard_crawler import discover_leaderboard_structure
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
 from leagent_eee.models.harness import RECORD_TEMPLATE
@@ -120,7 +121,9 @@ def build_adapter_from_structured_source(
     adapter_key = _make_adapter_key(source_url_or_path, collection)
 
     try:
-        resolved_source, preview = _fetch_structured_preview(source_url_or_path)
+        resolved_source = resolve_structured_source_url(source_url_or_path)
+        discovery = discover_leaderboard_structure(resolved_source)
+        preview = discovery.format_for_prompt()
     except Exception as exc:
         return AdapterBuildResult(
             success=False,
@@ -130,25 +133,25 @@ def build_adapter_from_structured_source(
 
     prompt = (
         'Write a complete, production-ready Python 3.12+ EveryEvalEver (EEE) adapter script '
-        'for the structured data source below.\n\n'
+        'for the leaderboard/data source below.\n\n'
         f'SOURCE: {resolved_source}\n'
-        f'COLLECTION: {collection}\n'
+        f'COLLECTION / BENCHMARK_NAME: {collection}\n'
         f'ORGANIZATION: {organization}\n'
         f'SCHEMA_VERSION: {schema_ver}\n\n'
         'STRICT ADAPTER CONTRACT:\n'
         '1. Expose `parse_args(argv: list[str] | None = None)` supporting `--output-dir` (required unless '
         '`--emit-source-version` is set) and `--emit-source-version` (prints a version/hash string and exits 0).\n'
-        '2. Actually fetch/read and parse ALL rows from SOURCE (using `csv.DictReader` or `json.loads`, '
-        'handling local file path or `httpx.get` URL). NEVER hardcode sample rows.\n'
-        '3. Write one JSON file per model at:\n'
-        '   `<output-dir>/<collection>/<developer>/<model_slug>/<uuid4>.json`\n'
+        '2. Actually fetch/read ALL rows/pages from SOURCE (if DISCOVERED_DATA_OR_API_URLS or PAGINATION_URLS are listed '
+        'below, fetch those structured endpoints or loop across all pages). NEVER hardcode sample rows.\n'
+        '3. Write one JSON file per (benchmark, model) at:\n'
+        '   `<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`\n'
         '   using `every_eval_ever.helpers.io.datastore_repo_file_path` (or equivalent sanitized path).\n'
         '4. Validate each record with `every_eval_ever.eval_types.EvaluationLog.model_validate(rec)` before writing, '
-        'or ensure strict compliance with this EEE v0.3.0 schema template (no `<...>` placeholders, all `additional_details` values strings, '
+        'ensuring strict compliance with this EEE v0.3.0 schema template (no `<...>` placeholders, all `additional_details` values strings, '
         'valid `source_metadata`, `eval_library`, `model_info`, `evaluation_results` with `metric_config` & `score_details`).\n'
         '5. Return ONLY raw Python code (no markdown fences).\n\n'
         f'EEE Record Template:\n{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
-        f'DATA PREVIEW:\n{preview}'
+        f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
     )
 
     try:

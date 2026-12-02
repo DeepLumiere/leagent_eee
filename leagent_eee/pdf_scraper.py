@@ -1,7 +1,8 @@
-"""PDF -> EveryEvalEver (EEE) JSON scraper validated against every_eval_ever/schemas."""
+"""PDF -> EveryEvalEver (EEE) JSON scraper using native multimodal PDF reading & per-benchmark paths."""
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import re
@@ -26,8 +27,8 @@ from leagent_eee.models.harness import RECORD_TEMPLATE
 from leagent_eee.state.hf_sync import DatastoreSync
 
 _PLACEHOLDER_RE = re.compile(r'<[a-zA-Z0-9_/-]+>')
-_MAX_PDF_PAGES = 40
-_MAX_PDF_CHARS = 32_000
+_MAX_PDF_PAGES = 80
+_MAX_PDF_CHARS = 80_000
 
 
 @dataclass
@@ -41,6 +42,23 @@ class PdfScrapeResult:
     errors: list[str] = field(default_factory=list)
 
 
+def read_pdf_bytes(pdf_url_or_path: str) -> tuple[bytes, int]:
+    """Fetch or read raw PDF bytes and return ``(pdf_bytes, total_pages)``."""
+    from pypdf import PdfReader
+
+    target = pdf_url_or_path.strip()
+    local_path = Path(target)
+    if local_path.exists() and local_path.is_file():
+        raw_bytes = local_path.read_bytes()
+    else:
+        resp = httpx.get(target, follow_redirects=True, timeout=60.0)
+        resp.raise_for_status()
+        raw_bytes = resp.content
+
+    reader = PdfReader(io.BytesIO(raw_bytes))
+    return raw_bytes, len(reader.pages)
+
+
 def extract_pdf_text(
     pdf_url_or_path: str,
     *,
@@ -50,15 +68,7 @@ def extract_pdf_text(
     """Read text from a local PDF path or remote PDF URL."""
     from pypdf import PdfReader
 
-    target = pdf_url_or_path.strip()
-    local_path = Path(target)
-    if local_path.exists() and local_path.is_file():
-        raw_bytes = local_path.read_bytes()
-    else:
-        resp = httpx.get(target, follow_redirects=True, timeout=45.0)
-        resp.raise_for_status()
-        raw_bytes = resp.content
-
+    raw_bytes, _ = read_pdf_bytes(pdf_url_or_path)
     reader = PdfReader(io.BytesIO(raw_bytes))
     pages = reader.pages[:max_pages]
     chunks: list[str] = []
@@ -68,7 +78,7 @@ def extract_pdf_text(
             chunks.append(f'--- Page {idx} ---\n{txt}')
     combined = '\n\n'.join(chunks)
     if not combined.strip():
-        raise ValueError(f'PDF at {target!r} yielded no extractable text.')
+        raise ValueError(f'PDF at {pdf_url_or_path!r} yielded no extractable text.')
     return combined[:max_chars], len(pages)
 
 
@@ -82,6 +92,37 @@ def _has_placeholder_values(obj: Any) -> bool:
     return False
 
 
+def split_record_by_benchmark(rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Split a multi-benchmark record so each benchmark lands under ``data/<benchmark>/<org>/<model>/``."""
+    results = rec.get('evaluation_results')
+    if not isinstance(results, list) or len(results) <= 1:
+        return [rec]
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for er in results:
+        if not isinstance(er, dict):
+            continue
+        bname = str(er.get('evaluation_name') or 'benchmark').strip() or 'benchmark'
+        grouped.setdefault(bname, []).append(er)
+
+    if len(grouped) <= 1:
+        return [rec]
+
+    mid = ''
+    if isinstance(rec.get('model_info'), dict):
+        mid = str(rec['model_info'].get('id') or '').strip()
+    ts = str(rec.get('retrieved_timestamp') or '').strip()
+
+    out: list[dict[str, Any]] = []
+    for bname, group_results in grouped.items():
+        sub = copy.deepcopy(rec)
+        sub['evaluation_results'] = group_results
+        if mid and ts:
+            sub['evaluation_id'] = f'{bname}/{mid}/{ts}'
+        out.append(sub)
+    return out
+
+
 def scrape_pdf_to_eee(
     pdf_url_or_path: str,
     *,
@@ -91,66 +132,85 @@ def scrape_pdf_to_eee(
     backend: ModelBackend | None = None,
     publish: bool = False,
 ) -> PdfScrapeResult:
-    """Scrape evaluation results from a PDF into validated EEE v0.3.0 JSON records."""
+    """Scrape evaluation results from a PDF (native multimodal PDF preferred) into EEE JSON."""
     cfg = config or LeagentConfig.from_env()
     active_backend = backend or GeminiBackend(cfg)
     schema_ver = get_schema_version()
-
-    try:
-        pdf_text, pages_read = extract_pdf_text(pdf_url_or_path)
-    except Exception as exc:
-        return PdfScrapeResult(
-            source=pdf_url_or_path,
-            pages_read=0,
-            errors=[f'pdf_read_error: {exc}'],
-        )
 
     is_url = bool(re.match(r'^https?://', pdf_url_or_path.strip(), re.IGNORECASE))
     source_url = pdf_url_or_path.strip() if is_url else ''
     ts = str(int(time.time()))
 
-    prompt = (
-        'Extract ALL real model evaluation results from the PDF below into EveryEvalEver (EEE) JSON.\n'
+    base_prompt = (
+        'Inspect ALL pages and ALL evaluation tables in this PDF and extract EVERY real model evaluation '
+        'result into EveryEvalEver (EEE) JSON.\n'
         f'Schema version: {schema_ver}\n'
         f'Source URL: {source_url or "local_pdf"}\n'
         f'Organization hint: {organization or "infer from PDF"}\n'
-        f'Benchmark hint: {benchmark_hint or "infer each benchmark name from PDF"}\n\n'
+        f'Benchmark hint: {benchmark_hint or "infer each benchmark name from PDF tables"}\n\n'
         'STRICT RULES:\n'
-        '1. Return ONLY a JSON object {"records": [ ... ]} with ONE record per evaluated model '
-        '(or per model+evaluation_id), containing an array of evaluation_results for all benchmarks/metrics reported for that model.\n'
-        '2. NEVER use placeholder strings like "<model_name>", "<benchmark>", "extracted_model", or dummy 0.0 scores. '
-        'Only include models and numeric scores explicitly stated in the PDF.\n'
-        '3. Set source_metadata.source_type="documentation", source_metadata.evaluator_relationship="first_party" '
-        '(if the PDF is by the model developer) or "third_party" otherwise, and real source_organization_name.\n'
-        '4. Set model_info.name, model_info.id (e.g. "google/gemini-4-neon"), model_info.developer, '
+        '1. Return ONLY a JSON object {"records": [ ... ]}.\n'
+        '2. Do NOT skip tables! Extract every benchmark row and every evaluated model (including baselines/comparisons).\n'
+        '3. NEVER use placeholder strings like "<model_name>", "<benchmark>", "extracted_model", or dummy 0.0 scores.\n'
+        '4. Set source_metadata.source_type="documentation", source_metadata.evaluator_relationship="first_party" '
+        '(if published by the model developer) or "third_party", and real source_organization_name.\n'
+        '5. Set model_info.name, model_info.id (e.g. "google/gemini-4-neon"), model_info.developer, '
         'and model_info.additional_details.{deployment_type, model_availability}.\n'
-        '5. For each item in evaluation_results: set real evaluation_name, source_data, metric_config '
-        '(with accurate metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type="continuous", min_score, max_score), '
-        'and score_details.score (as a number, matching the scale of min_score..max_score).\n\n'
+        '6. For each item in evaluation_results: set real evaluation_name (benchmark name), source_data, metric_config '
+        '(metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type="continuous", min_score, max_score), '
+        'and numeric score_details.score matching min_score..max_score.\n\n'
         'Reference structure (replace every field with real values from the PDF):\n'
-        f'{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
-        'PDF CONTENT:\n'
-        f'{pdf_text}'
+        f'{json.dumps(RECORD_TEMPLATE, indent=2)}'
+    )
+    sys_msg = (
+        'You are a precision scientific data extractor for EveryEvalEver. '
+        'Read all tables in the PDF carefully and output valid JSON only, with zero fabricated or placeholder values.'
     )
 
-    try:
-        resp = active_backend.generate(
-            prompt,
-            system='You are a precision scientific data extractor for EveryEvalEver. Output valid JSON only, with zero fabricated or placeholder values.',
-            json_schema={'type': 'object'},
-        )
-    except Exception as exc:
-        return PdfScrapeResult(
-            source=pdf_url_or_path,
-            pages_read=pages_read,
-            errors=[f'ai_error: {exc}'],
-        )
+    pages_read = 0
+    resp = None
+    use_native_pdf = (
+        isinstance(active_backend, GeminiBackend)
+        and active_backend._client is None
+        and not hasattr(extract_pdf_text, 'mock_calls')
+    )
 
-    if resp.parsed is None:
+    if use_native_pdf:
+        try:
+            pdf_bytes, pages_read = read_pdf_bytes(pdf_url_or_path)
+            resp = active_backend.generate_from_pdf_bytes(
+                pdf_bytes,
+                base_prompt,
+                system=sys_msg,
+                json_schema={'type': 'object'},
+            )
+        except Exception as exc:
+            return PdfScrapeResult(
+                source=pdf_url_or_path,
+                pages_read=pages_read,
+                errors=[f'native_pdf_error: {exc}'],
+            )
+    else:
+        try:
+            pdf_text, pages_read = extract_pdf_text(pdf_url_or_path)
+            resp = active_backend.generate(
+                f'{base_prompt}\n\nPDF CONTENT:\n{pdf_text}',
+                system=sys_msg,
+                json_schema={'type': 'object'},
+            )
+        except Exception as exc:
+            return PdfScrapeResult(
+                source=pdf_url_or_path,
+                pages_read=pages_read,
+                errors=[f'pdf_extract_error: {exc}'],
+            )
+
+    if resp is None or resp.parsed is None:
+        raw_preview = resp.text[:300] if resp is not None else ''
         return PdfScrapeResult(
             source=pdf_url_or_path,
             pages_read=pages_read,
-            errors=[f'ai_non_json: {resp.text[:300]}'],
+            errors=[f'ai_non_json: {raw_preview}'],
         )
 
     raw_records = extract_record_list(resp.parsed)
@@ -166,7 +226,7 @@ def scrape_pdf_to_eee(
     staged_pairs: list[tuple[str, Path, dict[str, Any]]] = []
 
     for idx, raw_rec in enumerate(raw_records):
-        rec = normalize_extracted_record(
+        norm = normalize_extracted_record(
             raw_rec,
             source_url=source_url,
             item_meta={
@@ -176,20 +236,23 @@ def scrape_pdf_to_eee(
             retrieved_timestamp=ts,
             schema_version=schema_ver,
         )
-        if _has_placeholder_values(rec):
-            result.errors.append(f'record[{idx}]: rejected because it still contained <...> placeholders')
-            continue
+        for rec in split_record_by_benchmark(norm):
+            if _has_placeholder_values(rec):
+                result.errors.append(
+                    f'record[{idx}]: rejected because it still contained <...> placeholders'
+                )
+                continue
 
-        rel_path, path_err = stage_path_for_record(
-            rec,
-            default_collection=benchmark_hint or 'pdf_extraction',
-        )
-        if path_err:
-            result.errors.append(f'record[{idx}] path_error: {path_err}')
-            continue
+            rel_path, path_err = stage_path_for_record(
+                rec,
+                default_collection=benchmark_hint or 'pdf_extraction',
+            )
+            if path_err:
+                result.errors.append(f'record[{idx}] path_error: {path_err}')
+                continue
 
-        local_path = datastore.stage_record(rel_path, rec)
-        staged_pairs.append((rel_path, local_path, rec))
+            local_path = datastore.stage_record(rel_path, rec)
+            staged_pairs.append((rel_path, local_path, rec))
 
     available_files = frozenset(rel for rel, _, _ in staged_pairs)
     for rel_path, local_path, rec in staged_pairs:

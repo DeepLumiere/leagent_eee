@@ -13,8 +13,9 @@ from leagent_eee.adapter_builder import (
     resolve_structured_source_url,
 )
 from leagent_eee.config import LeagentConfig
+from leagent_eee.leaderboard_crawler import discover_leaderboard_structure
 from leagent_eee.models import GeminiBackend
-from leagent_eee.pdf_scraper import scrape_pdf_to_eee
+from leagent_eee.pdf_scraper import scrape_pdf_to_eee, split_record_by_benchmark
 
 
 def test_pdf_scraper_produces_validated_eee_json_and_rejects_placeholders(tmp_path: Path) -> None:
@@ -187,3 +188,48 @@ if __name__ == "__main__":
 def test_resolve_google_sheet_url() -> None:
     url = 'https://docs.google.com/spreadsheets/d/1AbCdEf/edit?gid=99#gid=99'
     assert resolve_structured_source_url(url) == 'https://docs.google.com/spreadsheets/d/1AbCdEf/export?format=csv&gid=99'
+
+
+def test_split_record_by_benchmark_puts_each_benchmark_in_canonical_path() -> None:
+    rec = {
+        'schema_version': get_schema_version(),
+        'evaluation_id': 'MMLU-Pro/google/gemini-4-neon/1764660000',
+        'retrieved_timestamp': '1764660000',
+        'model_info': {'name': 'Gemini 4 Neon', 'id': 'google/gemini-4-neon', 'developer': 'google'},
+        'evaluation_results': [
+            {'evaluation_name': 'MMLU-Pro', 'score_details': {'score': 86.4}},
+            {'evaluation_name': 'GPQA-Diamond', 'score_details': {'score': 74.2}},
+        ],
+    }
+    split = split_record_by_benchmark(rec)
+    assert len(split) == 2
+    assert split[0]['evaluation_results'][0]['evaluation_name'] == 'MMLU-Pro'
+    assert split[1]['evaluation_results'][0]['evaluation_name'] == 'GPQA-Diamond'
+    assert split[1]['evaluation_id'].startswith('GPQA-Diamond/google/gemini-4-neon/')
+
+
+def test_leaderboard_crawler_discovers_pagination_tables_and_api_urls() -> None:
+    pages = {
+        'https://lb.example/board': (
+            '<html><body>'
+            '<table><tr><th>Model</th><th>Score</th></tr><tr><td>M1</td><td>90.1</td></tr></table>'
+            '<a href="/board?page=2">Next</a>'
+            '<script>fetch("/api/leaderboard.json")</script>'
+            '</body></html>'
+        ),
+        'https://lb.example/board?page=2': (
+            '<html><body>'
+            '<table><tr><th>Model</th><th>Score</th></tr><tr><td>M2</td><td>88.5</td></tr></table>'
+            '</body></html>'
+        ),
+    }
+    disc = discover_leaderboard_structure(
+        'https://lb.example/board',
+        max_pages=5,
+        fetcher=lambda u: pages[u],
+    )
+    assert disc.source_kind == 'html_leaderboard'
+    assert len(disc.pages_crawled) == 2
+    assert len(disc.html_tables) == 2
+    assert 'https://lb.example/api/leaderboard.json' in disc.data_urls
+
