@@ -46,7 +46,7 @@ jobs:
       EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
       LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.0.3
         with:
           fetch-depth: 0
 
