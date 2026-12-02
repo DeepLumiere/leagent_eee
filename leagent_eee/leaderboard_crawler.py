@@ -23,11 +23,12 @@ _API_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _PAGINATION_RE = re.compile(r'(?:[?&](?:page|p|offset|cursor)=|/page/\d+)', re.IGNORECASE)
+_STYLE_SCRIPT_RE = re.compile(r'<(?:style|script)[^>]*>.*?</(?:style|script)>', re.DOTALL | re.IGNORECASE)
 _STRUCTURED_EXTS = ('.csv', '.tsv', '.json', '.jsonl')
 
 
 class _HtmlTableParser(HTMLParser):
-    """Lightweight stdlib HTML table + link extractor."""
+    """Lightweight stdlib HTML table + div-leaderboard row extractor."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -70,6 +71,56 @@ class _HtmlTableParser(HTMLParser):
             self._cur_cell.append(data)
 
 
+def _extract_div_leaderboard_rows(html: str) -> list[str]:
+    """Extract compact text/attr summaries for div-based leaderboard rows (Webflow/ARIA/etc.)."""
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return []
+
+    soup = BeautifulSoup(html, 'html.parser')
+    for tag in soup(['style', 'script', 'svg', 'noscript']):
+        tag.decompose()
+
+    candidates = soup.select('[data-leaderboard-row], [role="listitem"], [role="row"], .w-dyn-item')
+    rows: list[str] = []
+    seen: set[str] = set()
+    for el in candidates:
+        # Skip nav/menu listitems that don't contain numeric scores
+        text = ' | '.join(s.strip() for s in el.stripped_strings if s.strip())
+        if not text or not re.search(r'\d+(?:\.\d+)?', text):
+            continue
+        extras: list[str] = []
+        for img in el.find_all('img', alt=True):
+            alt = str(img.get('alt') or '').strip()
+            if alt:
+                extras.append(f'img_alt={alt}')
+        for scored in el.select('[data-score], [data-owner]'):
+            for attr in ('data-score', 'data-owner'):
+                val = scored.get(attr)
+                if val:
+                    extras.append(f'{attr}={val}')
+        line = f'{text} ({", ".join(extras)})' if extras else text
+        if line not in seen:
+            seen.add(line)
+            rows.append(line)
+    return rows
+
+
+def _extract_body_html_snippet(html: str, max_chars: int = 5000) -> str:
+    """Return clean body HTML (without <style>/<script>) centered on leaderboard rows if present."""
+    cleaned = _STYLE_SCRIPT_RE.sub('', html)
+    body_idx = cleaned.lower().find('<body')
+    if body_idx != -1:
+        cleaned = cleaned[body_idx:]
+    for marker in ('data-leaderboard-row', 'w-dyn-item', '<table', 'leaderboard'):
+        idx = cleaned.lower().find(marker)
+        if idx != -1:
+            start = max(0, idx - 300)
+            return cleaned[start : start + max_chars]
+    return cleaned[:max_chars]
+
+
 @dataclass
 class LeaderboardDiscovery:
     root_url: str
@@ -79,9 +130,10 @@ class LeaderboardDiscovery:
     pagination_urls: list[str] = field(default_factory=list)
     embedded_json_samples: list[str] = field(default_factory=list)
     html_tables: list[list[list[str]]] = field(default_factory=list)
+    div_rows: list[str] = field(default_factory=list)
     preview_text: str = ''
 
-    def format_for_prompt(self, max_chars: int = 10_000) -> str:
+    def format_for_prompt(self, max_chars: int = 12_000) -> str:
         parts: list[str] = [
             f'ROOT_URL: {self.root_url}',
             f'SOURCE_KIND: {self.source_kind}',
@@ -96,8 +148,13 @@ class LeaderboardDiscovery:
         if self.html_tables:
             sample_tables = [t[:15] for t in self.html_tables[:3]]
             parts.append(f'HTML_TABLES_SAMPLE ({len(self.html_tables)} total):\n{json.dumps(sample_tables, indent=2)}')
+        if self.div_rows:
+            parts.append(
+                f'DIV_LEADERBOARD_ROWS ({len(self.div_rows)} total, sample):\n'
+                + '\n'.join(self.div_rows[:25])
+            )
         if self.preview_text:
-            parts.append(f'RAW_PREVIEW:\n{self.preview_text[:4000]}')
+            parts.append(f'HTML_OR_RAW_STRUCTURE_SAMPLE:\n{self.preview_text[:4500]}')
         return '\n\n'.join(parts)[:max_chars]
 
 
@@ -146,6 +203,7 @@ def discover_leaderboard_structure(
     discovery = LeaderboardDiscovery(
         root_url=target,
         source_kind='html_leaderboard',
+        preview_text=_extract_body_html_snippet(first_body),
     )
     root_host = urlparse(target).netloc.lower()
     queue: list[str] = [target]
@@ -165,6 +223,7 @@ def discover_leaderboard_structure(
 
         discovery.pages_crawled.append(page_url)
         discovery.html_tables.extend(_extract_html_tables(html))
+        discovery.div_rows.extend(_extract_div_leaderboard_rows(html))
 
         for m in _SCRIPT_JSON_RE.findall(html):
             snippet = m.strip()
