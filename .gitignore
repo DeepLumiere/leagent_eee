@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Testing & caches
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# leagent_eee local runtime cache & secrets
+.leagent_cache/
+.env
+.env.*
+*.local.json
+
+# IDE
+.idea/
+.vscode/

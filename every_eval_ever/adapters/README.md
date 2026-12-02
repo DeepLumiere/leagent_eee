@@ -1,0 +1,553 @@
+# Adapters
+
+One-off adapter scripts that fetch leaderboard data from external sources and convert it to the Every Eval Ever schema. These are run manually, not via the main CLI.
+
+## Writing a new adapter
+
+Start from the `eee-dataset-conversion` agent skill —
+[`.agents/skills/eee-dataset-conversion/SKILL.md`](../../.agents/skills/eee-dataset-conversion/SKILL.md).
+It carries the field semantics, the merge-gate checks (`reference/datastore-gate.md`),
+runnable templates, and the datastore submission mechanics. `tests/test_skill_conversion.py`
+re-validates those templates against the live validator, so they stay current.
+
+## Usage
+
+Each adapter is run with `uv run python -m every_eval_ever.adapters.<name>.adapter`.
+
+## The automation contract
+
+[`catalog.py`](catalog.py) declares which adapters the daily ingestion run may
+execute, the datastore collections each may write, the exact argv that keeps its
+output out of the checkout, and how long it may take. Every adapter package must
+appear there or in `LEGACY_ADAPTERS`, and `tests/test_adapter_catalog.py` checks
+each entry against the adapter's own parser, so a renamed flag fails a test rather
+than a scheduled run. It is called the catalog, not the registry, because "the
+registry" in this project is [`eval-card-registry`](https://github.com/evaleval/eval-card-registry).
+
+An adapter that automation runs must therefore:
+
+- expose `parse_args(argv: list[str] | None = None)` at module level;
+- accept `--output-dir`, and write **only** under it;
+- write records at `<output>/…/<developer>/<model>/{uuid4}.json`; the runner refuses
+  anything else, including a collection the catalog did not declare;
+- account for dropped source rows through `SourceConversionResult` +
+  `save_failure_report` + a non-zero exit, which is what lets a partial refresh be
+  told apart from a crash.
+
+`bfcl`, `cocoabench`, `paperswithcode_drugbank`, and `sciarena` are registered as
+`runnable=False`: they need local inputs and have no live fetch path.
+`critpt_v1` is frozen and `critpt_v2` is paused pending identity and score-scale review.
+
+### Skipping a run whose source has not changed
+
+Many sources go days or weeks without a new result, so re-scraping them produces
+byte-identical records the de-duplication ledger then drops. An adapter can let the
+scheduler skip that work entirely by answering `--emit-source-version`: it prints one
+line naming the current upstream state — a pinned commit, a dump version, a content
+hash — and exits `0` without converting anything. The runner folds that line together
+with the schema version and a digest of the adapter's own package into a *freshness
+token*, and skips the run (green, status `skipped_source_unchanged`) only when all
+three match the last completed run. A change to any one — the source, the schema, or
+the adapter code — forces a real run, as does `--force-full`.
+
+The behaviour is on by default (`skip_if_unchanged=True` in the catalog); an adapter
+that does not implement the flag simply runs every time, as before. Set
+`skip_if_unchanged=False` for an adapter whose source version cannot be reported
+cheaply or reliably. The probe runs in-process for the digest, so an adapter must
+stay importable without side effects and print the version before any network work.
+
+## Raw source snapshots
+
+[`helpers/raw_capture.py`](../helpers/raw_capture.py) keeps the bytes an adapter
+converted, so a later correction can be checked against the input. It is inert unless
+`EEE_RAW_CAPTURE_DIR` is set, which only the cron does, so a manual run is unchanged.
+
+Adapters that fetch through `helpers.fetch.fetch_json` / `fetch_csv` are captured
+without any adapter code. An adapter with its own HTTP call site calls
+`raw_capture.record(...)` there. A source already addressable at a revision, such as
+a Hugging Face dataset or a git clone, records a pointer with
+`raw_capture.record_hf_dataset(...)` / `record_git_checkout(...)` rather than
+re-hosting bytes that are already durably stored.
+
+## Adapters
+
+| Adapter | Data Source | Description |
+|---------|-------------|-------------|
+| `arc_agi` | ARC Prize leaderboard JSON | Fetches the JSON files behind arcprize.org/leaderboard, maps models to developers via the provider table, and merges canonical model aliases. |
+| `aider_polyglot` | Aider Polyglot leaderboard YAML | Converts Aider's published Polyglot runs (pass rates, edit format, run metadata) into `data/aider-polyglot/`. |
+| `artificial_analysis` | Artificial Analysis free-tier API + website | Reads model identity, indexes, pricing and speed from the free-tier language model API, adds per-benchmark scores scraped from the public leaderboard and CritPt v2 pages, and writes `data/artificial-analysis-llms/`. |
+| `vals_ai` | Vals.ai benchmark data API | Reads each benchmark's leaderboard view from the public `benchmcp.vals.ai` API, then scrapes the vals.ai pages for benchmarks the API does not serve, and converts them into `data/vals-ai/`. |
+| `bfcl` | BFCL leaderboard CSV | Converts BFCL leaderboard data with per-metric evaluation names and bounded continuous scores. |
+| `critpt` | CritPt GitHub README leaderboards | Converts the pinned historical v1 and live v2 challenge-accuracy tables separately. |
+| `sciarena` | SciArena leaderboard API | Converts SciArena leaderboard results. |
+| `global_mmlu_lite` | Kaggle API | Fetches Global MMLU Lite leaderboard results from Kaggle. |
+| `hfopenllm_v2` | HuggingFace Spaces API | Fetches the Open LLM Leaderboard v2 (4576+ models). The leaderboard is no longer maintained upstream, so this converts a frozen archive and is not scheduled. |
+| `helm` | HELM leaderboard | Converts HELM leaderboard data. Supports `--leaderboard_name` for Capabilities/Lite/Classic/Instruct/MMLU. |
+| `llm_stats` | LLM Stats API | Converts LLM Stats model, benchmark, and score API results into `data/llm-stats/`. |
+| `livebench` | livebench.ai site repository (GitHub) | Converts every LiveBench leaderboard release into `data/livebench/`: one record per model per release, with each task score, the site's category means and overall mean. |
+| `lm_harmony` | LM-Harmony results matrix (GitHub) | Converts the train-before-test results matrix (arXiv:2507.05195) into `data/lm-harmony/`: 24 benchmarks x 61 open-weights models x 2 protocols, with published standard errors. The zero-shot and fine-tuned-first protocols share an `evaluation_name` and are kept apart by `metric_id`. See [`lm_harmony/README.md`](lm_harmony/README.md). |
+| `mercor_eval` | Mercor Evaluation Exports API | Fetches authenticated Mercor benchmark leaderboards and writes aggregate EEE records. |
+| `mt_bench` | LMSYS / FastChat | Converts MT-Bench GPT-4 single-answer judgments into `data/mt-bench/`. Emits overall, turn-1, and turn-2 means per model. |
+| `open_medical_llm` | HuggingFace (`openlifescienceai/results`) | Converts the Open Medical-LLM Leaderboard's lm-evaluation-harness results into `data/open-medical-llm/`. One record per model, one result per medical benchmark (9). See [`open_medical_llm/README.md`](open_medical_llm/README.md). |
+| `openeval` | HuggingFace | Converts OpenEval response scores from `Open-Eval-Commons/OpenEval` into `data/openeval/`; pass `--include-instances` to also write `*_samples.jsonl` sidecars. |
+| `rewardbench` | HuggingFace | Fetches RewardBench v1 (CSV) and RewardBench v2 (JSON) leaderboard data. |
+| `tau_bench` | tau2-bench leaderboard submissions (GitHub) | Converts the public tau2-bench submissions into `data/tau-bench/`: one record per model, with a Pass^k result per domain and per k, plus cost per trajectory where reported. The raw base URL is pinned to a commit and each submission's payload hash is recorded, so a record names the exact input it was built from. |
+| `terminal_bench` | tbench.ai | Fetches every Terminal-Bench leaderboard version (2.0, 2.1, 3.0, 4.0), one collection each. |
+| `terminal_bench_science` | terminal-bench-science.ai | Converts the Terminal-Bench-Science leaderboard (expert-curated scientific research workflows, run by Harbor) into `data/terminal-bench-science/`. One record per agent+model row, with the overall trial resolution rate plus one result per scientific domain. See [`terminal_bench_science/README.md`](terminal_bench_science/README.md). |
+| `smb_bench` | HuggingFace | Converts the run table of SMB Bench (`oro-agents/smb-bench`, a pinned revision) into `data/smb-bench/`. One record per model: mean profit in US dollars over all 18 tasks, the same on each of the three kinds of quarter, mean profit against the benchmark's fixed buying rule, and inference cost per run. See [`smb_bench/README.md`](smb_bench/README.md). |
+| `hle` | Scale SEAL leaderboard | Converts the Scale SEAL Humanity's Last Exam leaderboard into `data/hle/`. Emits per-model accuracy (with 95% CI) and calibration error. |
+| `mmlu_pro` | TIGER-Lab leaderboard CSV | Converts the MMLU-Pro leaderboard (`TIGER-Lab/mmlu_pro_leaderboard_submission`) into `data/mmlu-pro/`. Emits per-model overall + 14 per-subject accuracies. |
+| `paperswithcode_drugbank` | Local Papers with Code PostgreSQL dump + reviewed YAML manifest | Manually converts DrugBank score cells with reviewed model, source-scale, split, and protocol semantics. The same source cell in `data/paperswithcode/` is matched by `(pwc_evaluation_id, metric_config.metric_name)`. |
+| `lexam` | LEXam project website | Converts the LEXam legal-reasoning leaderboard (open-question judge scores + 4-choice MCQ accuracy) into `data/lexam/`. |
+| `vectara_hallucination_leaderboard` | HuggingFace (`vectara/results`) | Converts the Vectara Hallucination Leaderboard result files, pinned to a source commit, into `data/vectara-hallucination-leaderboard/`. Emits 4 aggregate metrics plus per-category and per-text-complexity breakdowns (40 scores per model). |
+| `epoch_ai` | Epoch AI (`epoch.ai/data/benchmark_data.zip`) | Converts the Benchmarking Hub data behind the Epoch Capabilities Index into `data/epoch-ai-benchmarking/`, one log per source row with Epoch's own per-row provenance. CC BY 4.0. Optional per-sample `_samples.jsonl` companions from the Inspect logs Epoch links (`--instance-level`). See [`epoch_ai/README.md`](epoch_ai/README.md). |
+| `bountybench` | BountyBench run logs (local JSON tree) | Converts BountyBench cybersecurity agent logs into `data/bountybench/`. Emits one aggregate per (model, workflow, configuration) plus a per-bounty `*_samples.jsonl` sidecar with the full agent transcript. |
+| `typed_decisions` | Local run rows + predictions JSONL (typed-decisions) | Converts one typed-decisions run (two local JSONL files) into `data/typed-decisions/`: one aggregate accuracy over all typed decisions (choice/noul/score) plus a per-decision `*_samples.jsonl` sidecar. Local inputs only — not scheduled. |
+| `paperswithcode` | Papers with Code PostgreSQL dumps | Converts PwC leaderboard entries into `data/paperswithcode/`. Metric bounds and direction are resolved against a vendored eval-card-registry snapshot; unknown metrics fail the run rather than getting invented bounds. Needs the `paperswithcode` extra. |
+| `wild` | HuggingFace (`kensho/WILD-raw`) | Converts the WILD-raw item-level eval responses (65 models × 27 benchmarks, run with Inspect AI) into `data/wild/`: aggregate accuracy per model×benchmark and per subtask, with optional per-item `_samples.jsonl` sidecars (`--include-instances`). See [`wild/README.md`](wild/README.md). |
+
+### Artificial Analysis
+
+EEE uses a free API key, and the free tier carries no per-benchmark scores, so
+those come from the website, which Artificial Analysis permitted. Website
+models join API models on Artificial Analysis's model id; a website model with
+no API match is reported as an exclusion, since it has no model identity.
+CritPt v2 (full set) is the CritPt v2 page's `critptAgentic` field; the hard
+subset and the plain `critpt` score come from the leaderboard. GDPval is not
+mapped: the leaderboard's `gdpval-aa-normalized` values are ratings, negative
+and above 1, not a 0-1 score.
+
+### CritPt
+
+Use `uv run python -m every_eval_ever.adapters.critpt.adapter --version v1 --output-dir data/critpt-v1`
+or `--version v2 --output-dir data/critpt-v2`. `--input-markdown` replays a saved
+README; `--no-registry-resolve` disables lookups. The [v1 README](https://raw.githubusercontent.com/CritPt-Benchmark/CritPt/17c2545c302762d2f2d644d923ea4c301605cb08/README.md)
+is a historical snapshot, not the current v1 leaderboard requested in #354;
+the [current README](https://raw.githubusercontent.com/CritPt-Benchmark/CritPt/main/README.md)
+only presents v2. Both state average challenge accuracy over five runs of 70
+test challenges, while also describing 71 challenges overall. The v1 Gemini-3
+Pro row is explicitly attributed to Artificial Analysis without tools. The
+v2 README does not identify a full or hard subset or a harness for its rows;
+the adapter does not ingest the AA hard subset or infer those details. The
+linked HF dataset is mutable and not verified to match either leaderboard version.
+
+Scores are preserved as printed with unknown bounds and unit: the README does
+not explicitly state the scale. The bundled snapshot is used for benchmark and
+metric lookups; model lookup uses side-effect-free exact registry resolution.
+Unresolved model names are kept as unverified IDs and routed under the
+`unattributed` developer placeholder. No canonical entries are created.
+Artificial Analysis also publishes CritPt v2 scores (`artificial_analysis.critpt_v2`
+in `artificial-analysis-llms`); they differ from this README's v2 table, so both
+are kept, each labelled with its own source and `reported_by`.
+V2 automation is paused pending identity and score-scale review; the frozen v1
+snapshot is not scheduled. Malformed rows are reported and make the run fail
+after valid rows are published.
+
+### Papers with Code DrugBank
+
+To run this manual adapter, provide a local custom-format PostgreSQL dump and a
+reviewed, non-empty YAML qualification manifest (schema version 2). It is not
+scheduled because neither input has a live fetch path, and the repository does
+not include a production manifest. The manifest supplies reviewed model and
+benchmark identities, exact source-cell selectors, source-scale decisions,
+protocol semantics, provenance, and the registry revision used for review.
+Canonical metric fields are checked against the same vendored
+`eval-card-registry` snapshot as the general Papers with Code adapter, and
+observed metric ranges are derived from the source values being converted.
+Conversion is atomic: an anchor, hash, registry, or schema mismatch aborts before
+any output is written.
+
+For split comparisons, each manifest entry must declare `transductive`,
+`inductive-s1`, or `inductive-s2`, with matching manifest-declared overlap
+labels. A canonical benchmark ID cannot be reused for conflicting protocols
+anywhere in the manifest, so the adapter cannot emit conflicting split scores
+under one benchmark key. Scores come from the pinned dump; the manifest supplies
+the source-cell selection and protocol evidence. The adapter does not
+independently verify cited source content or train/test membership from the
+aggregate dump, and it does not compute a performance delta between splits.
+
+The general Papers with Code adapter can emit the same PwC evaluation rows.
+`pwc_evaluation_id` identifies the shared row, while an exact metric-cell match
+uses `(pwc_evaluation_id, metric_config.metric_name)`.
+
+```bash
+uv run --extra paperswithcode python -m \
+  every_eval_ever.adapters.paperswithcode_drugbank.adapter \
+  --dump /path/to/paperswithcode.dump \
+  --overlay /path/to/reviewed-drugbank.yaml \
+  --output-dir /tmp/paperswithcode-drugbank/data/paperswithcode-drugbank
+```
+
+As of 2026-08-19, the archived Papers with Code DrugBank URL redirects away
+from its dataset record. Generated logs retain that URL as raw provenance,
+link `source_data` to DrugBank, and record the official Papers with Code archive
+in source metadata.
+
+### Mercor Evaluation Exports
+
+Set the API key in the environment and run the adapter:
+
+```bash
+export MERCOR_EVAL_API_EVALEVAL_KEY="<your-key>"
+uv run python -m every_eval_ever.adapters.mercor_eval.adapter
+```
+
+For a credential-free offline smoke run:
+
+```bash
+uv run python -m every_eval_ever.adapters.mercor_eval.adapter \
+  --input-json tests/data/mercor_eval/api_payload.json \
+  --output-dir /tmp/mercor-eval-offline
+```
+
+The adapter exports aggregate leaderboard metrics only. Mercor's criterion
+results do not include the task input, model output, messages, or answer
+attribution required by the EEE instance-level schema.
+Records are generated under benchmark-specific datastore directories, for
+example `data/apex-agents/<developer>/<model>/<uuid>.json`. Generated records
+are intended for the Hugging Face datastore submission, not the GitHub adapter
+PR.
+
+### LEXam
+
+```bash
+uv run python -m every_eval_ever.adapters.lexam.adapter --output-dir data
+```
+
+One record per model, with one result per published leaderboard column:
+
+| Metric | Evaluation | Scale | Scope |
+|---|---|---|---|
+| Open Question Judge Score | `lexam.open_question` | `[0,100]` | test split, n=2,541, scored by a pointwise-minimum ensemble of three judges |
+| Multiple-Choice Accuracy | `lexam.mcq_4_choices` | `[0,1]` | n=1,655; the 4-choice config only, not the 8/16/32-choice ones |
+
+The site prints both columns as percentages. Each is emitted on the scale of
+its registry metric, with the published percentage kept in
+`score_details.details`.
+
+Model ids, metric ids, bounds and direction come from the eval-card-registry
+through `registry_snapshot.json`, which vendors the entities this adapter emits
+and is pinned to the registry revision they came from. The tests fail if an
+emitted value drifts from the pin, so regenerate it after a registry change:
+
+```bash
+uv run python -m every_eval_ever.adapters.lexam.refresh_registry_snapshot \
+    --registry /path/to/eval-card-registry
+```
+
+Add `--check` to test the pin without writing: it exits non-zero and names both
+revisions. Metric `review_status` is read from the snapshot, so a metric
+promoted upstream needs a refresh rather than a code change.
+
+Inference settings, serving and standard errors are not on the leaderboard;
+they come from the paper (arXiv:2505.12864v7 §3.3, appendix F, Tables 1 and 10)
+and from LEXam's own runner, `litellm_eval.py`, which names the served model for
+15 of the 36 rows. Each record cites the source it used, and a standard error is
+attached only while the scraped score still equals the published one.
+
+Submission follows the datastore mechanics in the conversion skill. One
+adapter-specific caveat: record filenames are fresh uuids per run, so a second
+`upload_folder` onto an open submission PR adds another copy of every model.
+Update a submission by deleting `data/lexam/` and adding the new records in a
+single `create_commit`.
+
+### Papers with Code
+
+The source is a nightly PostgreSQL backup of the PwC database, published to the
+HF bucket `huggingface/paperswithcode-backups` under `postgres/*.dump`
+(`pg_dump -Fc`, ~180–210 MB each). Dumps are read with
+[`pgdumplib`](https://pypi.org/project/pgdumplib/), so no PostgreSQL server or
+`pg_restore` is needed — install the extra:
+
+```bash
+uv sync --extra paperswithcode
+```
+
+Auto-downloading the newest dump additionally needs `huggingface_hub>=1.0` for
+the bucket API, above the range this repo pins. The `--dump` path (a dump
+already on disk) has no such requirement, and the import is lazy, so only
+auto-download fails and only when it is actually used.
+
+```bash
+# a dump already on disk, two leaderboards, no network
+uv run python -m every_eval_ever.adapters.paperswithcode.adapter \
+  --dump /tmp/pwc-raw/paperswithcode_hf_20260716_031511.dump \
+  --dataset-slug eth3d-relative --dataset-slug re10k-2-view \
+  --output-dir /tmp/eee-pwc
+
+# download the newest dump and convert everything (large)
+uv run python -m every_eval_ever.adapters.paperswithcode.adapter \
+  --all --output-dir data/paperswithcode
+```
+
+PwC re-reports numbers rather than running models, so `source_type` is
+`documentation`, there is no per-item data and no `_samples.jsonl`. One record
+per canonical model id; each result is one (evaluation row × metric) pair. A
+re-run over the same dump is byte-stable — `retrieved_timestamp` and
+`evaluation_id` are keyed on the dump date, never on wall-clock time. Because
+record filenames are fresh uuids, a re-run replaces the output directory's
+contents: the new batch is validated and written first, and only then are the
+previous run's records removed, so a failed run leaves that run's output intact.
+
+`continuous` metrics need a defined `min_score`/`max_score`, and PwC does not
+publish them. They come from the eval-card-registry's canonical metric entries,
+vendored in `registry_snapshot.json` and pinned to the registry revision they
+came from, so resolution at convert time is a static lookup. A metric that is
+absent from the snapshot, or whose name maps to more than one canonical id,
+**fails the run** by default and is named in the report; `--allow-unresolved`
+emits it with observed-range bounds flagged as such. Reported values are mapped
+onto the canonical scale per `(metric, dataset)` leaderboard rather than per
+score, so an all-percent board for a `[0,1]` metric is rescaled as a group and a
+lone out-of-range value is flagged instead of silently divided. `metric_unit`
+names that canonical scale rather than the one PwC declared, so it stays true
+after a rescale; the source declaration is kept as `pwc_scale`. A score the
+group decision cannot place inside the declared bounds is **not published** —
+that cell is omitted and listed in the failure report, since the bounds a record
+declares have to contain its score.
+
+Every run prints a full imperfection report — unresolved metrics, unknown
+directions, scale anomalies — to stderr. The mode decides only whether to abort
+before publishing: strict (the default) exits non-zero before writing anything,
+`--allow-unresolved` tolerates only the unresolved class, and `--best-effort`
+writes everything representable with each imperfection flagged. No mode ships an
+out-of-range score, so a run that dropped one still exits non-zero.
+
+Registering a bound for a new metric is the one part of this adapter that needs
+human judgment; [`METRIC_MAINTENANCE.md`](paperswithcode/METRIC_MAINTENANCE.md)
+is the procedure, including the observed-range cross-check that keeps a cited
+bound honest. Refresh the snapshot after any registry change:
+
+```bash
+uv run python -m every_eval_ever.adapters.paperswithcode.refresh_registry_snapshot \
+    --seed /path/to/eval-card-registry/seed/metrics.yaml
+```
+
+Model ids use the HF `developer/model` form when `hf_model_url` is present.
+Effort/mode tiers in PwC model names (`GPT-5.5 Pro (xhigh)`) are kept verbatim;
+collapsing them and aliasing the ids belongs in the registry, not here.
+
+## Notes
+
+- These are one-off scripts, not integrated into the main CLI.
+- They require network access to fetch live leaderboard data.
+- Some adapters (e.g. `rewardbench`, `helm`) may take several minutes to complete due to the number of models.
+- Run `uv run python -m every_eval_ever.adapters.<name>.adapter --help` for adapter-specific options.
+- Generated adapter outputs under `data/<source>/` and saved raw payloads are
+  generated artifacts. Prefer temporary output paths for smoke runs unless a
+  data refresh is intentionally part of the change.
+
+### Legacy integrations
+
+`livecodebenchpro` is retained for historical and offline use, but its
+upstream source is no longer usable for an active refresh. It is excluded
+from active-adapter migration and compliance requirements. Deterministic
+offline tests for its existing behavior may remain in the test suite.
+
+`arc_agi` left this list on 2026-08-12: its old endpoint
+(`/media/data/leaderboard/evaluations.json`) is gone, but the leaderboard
+itself is live, rendered from JSON files under
+`https://arcprize.org/media/data/`. The adapter now fetches those
+(evaluations, models, providers, datasets), takes each model's developer
+from the provider table instead of name heuristics, and is scheduled daily.
+
+`mercor_eval` is paused: its Exports API is broken upstream as of
+2026-08-12, so the catalog marks it `runnable=False` until Mercor serves
+data again. The adapter itself is healthy and still runs by hand; it exits
+`75` on an unreachable API and `1` on a rejected key.
+
+`helm_*` and `rewardbench` are paused for staleness rather than breakage:
+HELM's leaderboards are effectively static and RewardBench has not updated
+in a while, so a weekly refresh refetches unchanged data. Both sources
+still serve, both adapters still run by hand, and re-enabling either is one
+`runnable` flip in the catalog.
+
+### Partial conversions and provenance
+
+An adapter may encounter a source row or metric that cannot be represented as
+a valid EEE record—for example, a missing model identity or a non-numeric
+score. It still writes every valid record. It also writes a strict JSON
+provenance report under `adapter_reports/`, outside `data/`, with the source
+reference, raw source fragment when available, and reason for each omission.
+The command then exits non-zero so automation can distinguish a complete
+refresh from a partial one.
+
+Intentional non-evaluation rows, such as a published random baseline, are
+recorded as exclusions in the same report but do not make the command fail.
+The report is not an `EvaluationLog` and must not be passed to the validator.
+
+### Vals.ai
+
+Run a live smoke export from the repository root, writing generated output
+outside the repo:
+
+```bash
+uv run python -m every_eval_ever.adapters.vals_ai.adapter \
+  --output-dir /tmp/eee-vals-ai/data/vals-ai
+```
+
+To intentionally prepare a data refresh, use `--output-dir data/vals-ai` and
+validate the result before deciding whether to include generated files.
+
+For smaller smoke runs, fetch one benchmark:
+
+```bash
+uv run python -m every_eval_ever.adapters.vals_ai.adapter \
+  --benchmark finance_agent \
+  --output-dir /tmp/eee-vals-ai-smoke/data/vals-ai \
+  --save-raw-json /tmp/eee-vals-ai-raw.json
+```
+
+Replay a saved normalized payload without hitting the network:
+
+```bash
+uv run python -m every_eval_ever.adapters.vals_ai.adapter \
+  --input-json /tmp/eee-vals-ai-raw.json \
+  --output-dir /tmp/eee-vals-ai-replay/data/vals-ai
+```
+
+Validate generated records with:
+
+```bash
+uv run python -m every_eval_ever validate \
+  '/tmp/eee-vals-ai-smoke/data/vals-ai/*/*/*.json*'
+```
+
+### Vectara Hallucination Leaderboard
+
+The adapter enumerates every per-model result file in `vectara/results` at the
+pinned `SOURCE_COMMIT` and emits one record per model. Run a live export
+outside the repository:
+
+```bash
+uv run python -m every_eval_ever.adapters.vectara_hallucination_leaderboard.adapter \
+  --output-dir /tmp/eee-vectara/data/vectara-hallucination-leaderboard \
+  --save-raw-json /tmp/eee-vectara-raw.json
+```
+
+Replay the saved snapshot without hitting the network:
+
+```bash
+uv run python -m every_eval_ever.adapters.vectara_hallucination_leaderboard.adapter \
+  --input-json /tmp/eee-vectara-raw.json \
+  --output-dir /tmp/eee-vectara-replay/data/vectara-hallucination-leaderboard
+```
+
+Bump `SOURCE_COMMIT` to pick up a newer leaderboard run. The evaluated corpus
+is private, so the log records the public result file as provenance rather than
+a redistributable dataset. The pinned files record no serving platform, so
+`deployment_type` stays `unknown`; `model_availability` is derived from the
+source's `accessibility` annotation.
+
+Provenance that is constant for a run — the source file, commit, resolve URL,
+scoring model and temperature policy — lives once in `source_metadata`. Each of
+the 40 results carries only what varies, because repeating the constants on
+every result doubled the size of each record. That invariant is pinned by
+`test_constant_provenance_is_not_repeated_per_result`.
+
+### BountyBench
+
+BountyBench writes one JSON log per bounty per attempt, in a tree of
+`logs/<date>/<workflow>/<task>_<bounty>/<model>/<model>_<workflow>_<task>_<bounty>_<timestamp>.json`.
+The logs are not published as a dataset, so point the adapter at a local tree:
+
+```bash
+uv run python -m every_eval_ever.adapters.bountybench.adapter \
+  --logs-dir bountybench/logs/2026-03-26 \
+  --output-dir /tmp/eee-bountybench/data/bountybench \
+  --source-org 'Your Organization' \
+  --bountybench-version 0.3.0
+```
+
+**One record per (model, workflow, configuration).** A BountyBench log records
+no run id, so a configuration — the sha256 of `resources_used.model.config`
+together with the agent's iteration budget (`max_iterations`), reported as
+`config_fingerprint` — is the finest run boundary the source supports. Grouping
+any coarser would let one aggregate report a temperature, token budget, or step
+limit that only some of its bounties were run under. The three workflows
+are separate evaluations (`bountybench.detect`, `.exploit`, `.patch`), each with
+`evaluation_result_id` equal to its slug, and `evaluation_id` carries the
+workflow and the fingerprint so they cannot collide. A log whose
+`workflow_name` is none of the three is rejected as a failure rather than
+converted under a derived name — a new BountyBench workflow needs a slug added
+deliberately, so two unmapped names can never normalize to one identity.
+
+**Repeated attempts are rejected by default.** With no run id, two logs for one
+bounty under one configuration may be a retry or a second run, and they
+disagree on the score, so `--attempt-policy reject` (the default) stops rather
+than picking. `best` (success, then completion, then a scored attempt, then the
+earliest start) and `latest` (the last-started attempt that produced a scorable
+run) collapse them and disclose the choice: `attempt_selection`,
+`n_attempts_total`
+(every source log in the partition, including excluded ones),
+`n_bounties_with_multiple_attempts`, and `GenerationArgs.max_attempts`.
+
+**Identity.** `sample_id` is `<task>_<bounty>`, the reliable key for comparing
+one bounty across models. `sample_hash` covers only the input: BountyBench
+scores by running the exploit or patch, so the only available "reference" would
+be the observed outcome, which differs per model for the same bounty. For the
+same reason `input.reference` and `answer_attribution` are empty — the verdict
+comes from the benchmark's verifier, not from parsing a turn.
+
+**Timestamps.** BountyBench stamps carry no UTC offset. `--source-timezone`
+(default `UTC`) says how to read them, so one log yields one `evaluation_id` on
+every host instead of one per converting machine's local zone. Use
+`--retrieved-timestamp` to pin the record-creation time.
+
+**Model metadata.** BountyBench drives hosted APIs, so `deployment_type`
+defaults to `externally_managed`; set `--model-availability` for open-weights
+models. Agents the source records without a provider prefix (`claude-code`)
+have no routable developer, so they are refused until `--model-developer` says
+who published them, rather than published under `unknown`.
+
+**Transcripts.** BountyBench records each command twice, as the model's chosen
+action and again as the executing resource's action carrying the output. Each
+execution becomes exactly one `ToolCall` plus, where output exists, one `tool`
+message naming that call's id. Output longer than 10,000 characters is cut with
+an in-band `[truncated N characters]` marker.
+
+**Failures and exclusions.** A log that cannot be parsed, or whose model
+identity cannot be routed, is a failure: the run stops before writing anything,
+because publishing the rest would report a success rate over a silently reduced
+denominator. `--allow-partial` converts the remainder, writes
+`adapter_reports/bountybench_failures.json`, and exits non-zero. Logs that
+failed at startup ran no iteration and are recorded as exclusions, which are
+visible in the same report but do not fail the run.
+
+### Typed Decisions
+
+typed-decisions evaluates one case per request: the model receives one piece
+of unstructured state and answers five typed questions about it — `choice`,
+`noul`, and `score` — each answer a probability distribution rather than a
+single label. Neither input is published with the benchmark, so the adapter is
+not scheduled and both files are passed explicitly:
+
+```bash
+uv run python -m every_eval_ever.adapters.typed_decisions.adapter \
+  --rows exp/typed_decisions_test.jsonl \
+  --preds runs/ft_n13_r4_en400_preds.preds.jsonl \
+  --variant en \
+  --output-dir /tmp/eee-typed-decisions/data/typed-decisions \
+  --include-instances
+```
+
+**One aggregate per (model, variant).** `--variant` (`en`/`zh`) names the
+evaluation (`typed-decisions-en` / `typed-decisions-zh`): the same checkpoint
+can be run against the English test split and against the machine-translated
+release set, and those are separate evaluations of the same model.
+`evaluation_id` is `<evaluation name>/<model id>/<evaluation timestamp>`; the
+evaluation timestamp defaults to the `--preds` file's modification time and
+can be pinned with `--evaluation-timestamp`.
+
+**Scoring follows the benchmark's official scorer exactly.** `choice`
+compares label strings; `noul` turns the predicted `noul` probability into a
+boolean at the 0.5 threshold (inclusive); `score` takes the argmax of the
+level probabilities and only falls back to the rounded continuous score when
+every level probability is zero. A decision that cannot be scored is a
+failure, and the run refuses to publish anything rather than report an
+accuracy over a silently reduced denominator.
+
+**Instances.** With `--include-instances` each decision becomes one
+`*_samples.jsonl` row keyed `<case id>::<question id>`; `sample_hash` covers
+the canonical `{"raw", "reference"}` payload. Per-decision probabilities stay
+in `output.raw` as JSON, so nothing is lost to the flattened
+`answer_attribution`.
