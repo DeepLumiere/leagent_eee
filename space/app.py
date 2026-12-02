@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import traceback
 from datetime import datetime, timezone
 from typing import Any
 
@@ -91,12 +92,9 @@ def _get_inkling_pipeline() -> Any:
 
         model_id = os.environ.get('INKLING_MODEL_ID', 'thinkingmachines/Inkling-2-Mini')
         processor = AutoProcessor.from_pretrained(model_id)
-        model = _AutoMM.from_pretrained(model_id, torch_dtype=torch.bfloat16)
+        model = _AutoMM.from_pretrained(model_id, device_map='auto')
 
         def _run_mm(prompt: str, max_new_tokens: int = 1024, **_: Any) -> list[dict[str, str]]:
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
-            if next(model.parameters()).device.type != device:
-                model.to(device)
             messages = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}]
             inputs = processor.apply_chat_template(
                 messages,
@@ -107,7 +105,7 @@ def _get_inkling_pipeline() -> Any:
             ).to(model.device)
             prompt_len = inputs['input_ids'].shape[-1]
             with torch.inference_mode():
-                out_ids = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+                out_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
             decoded = processor.decode(out_ids[0][prompt_len:], skip_special_tokens=True)
             return [{'generated_text': prompt + decoded}]
 
@@ -141,9 +139,19 @@ def run_inkling_extraction(
         'Return valid JSON only:'
     )
 
-    pipe = _get_inkling_pipeline()
-    outputs = pipe(prompt, max_new_tokens=1024, do_sample=False)
-    generated = _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
+    try:
+        pipe = _get_inkling_pipeline()
+        outputs = pipe(prompt, max_new_tokens=1024)
+        generated = _strip_code_fences(outputs[0]['generated_text'][len(prompt):])
+    except Exception as exc:
+        return json.dumps(
+            {
+                'error': str(exc),
+                'error_type': type(exc).__name__,
+                'traceback': traceback.format_exc(),
+            },
+            indent=2,
+        )
 
     # Pseudonymize HF OAuth user if present (never expose HF username in EEE_datastore)
     submitter_uid = None
