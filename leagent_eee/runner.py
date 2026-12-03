@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     'success': res.success,
                     'adapter_key': res.adapter_key,
+                    'exploration_steps': res.exploration_steps,
                     'records_count': res.records_count,
                     'valid_records': len(res.valid_files),
                     'state_repo_path': res.state_repo_path,

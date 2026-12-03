@@ -1,4 +1,4 @@
-"""Structured data -> AI-built every_eval_ever adapter -> validated EEE JSON."""
+"""Structured data -> Agentic exploration -> AI-built every_eval_ever adapter -> validated EEE JSON."""
 
 from __future__ import annotations
 
@@ -19,11 +19,15 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from every_eval_ever.helpers.eval_card_registry import Registry
-from every_eval_ever.schema import get_schema_version
+from every_eval_ever.schema import get_schema_version, schema_json
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.config import LeagentConfig
 from leagent_eee.extract.eee_normalizer import canonicalize_with_entity_registry
-from leagent_eee.leaderboard_crawler import discover_leaderboard_structure
+from leagent_eee.leaderboard_crawler import (
+    DEFAULT_USER_AGENT,
+    LeaderboardDiscovery,
+    discover_leaderboard_structure,
+)
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
 from leagent_eee.models.harness import RECORD_TEMPLATE
@@ -35,6 +39,10 @@ _GSHEET_RE = re.compile(
     re.IGNORECASE,
 )
 
+_EXPLORATION_ACTIONS = frozenset(
+    {'inspect_table', 'fetch_url', 'inspect_json', 'search_html', 'get_html_snippet'}
+)
+
 
 @dataclass
 class AdapterBuildResult:
@@ -44,6 +52,7 @@ class AdapterBuildResult:
     saved_adapter_path: Path | None = None
     state_repo_path: str = ''
     records_count: int = 0
+    exploration_steps: int = 0
     valid_files: list[tuple[str, Path]] = field(default_factory=list)
     validation_reports: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -85,7 +94,12 @@ def _fetch_structured_preview(source: str, max_chars: int = 6000) -> tuple[str, 
         text = local_file.read_text(encoding='utf-8', errors='replace')
         return str(local_file.resolve()), text[:max_chars]
 
-    resp = httpx.get(resolved, follow_redirects=True, timeout=30.0)
+    resp = httpx.get(
+        resolved,
+        headers={'User-Agent': DEFAULT_USER_AGENT},
+        follow_redirects=True,
+        timeout=30.0,
+    )
     resp.raise_for_status()
     return str(resp.url), resp.text[:max_chars]
 
@@ -105,6 +119,134 @@ def _make_adapter_key(source: str, collection: str) -> str:
     return f'{slug}_{digest}'
 
 
+def _parse_agent_response(text: str) -> tuple[dict[str, Any] | None, str]:
+    """Parse an LLM response as either a JSON tool action or raw Python adapter code."""
+    stripped = text.strip()
+    candidate = stripped
+    if candidate.startswith('```json'):
+        candidate = re.sub(r'^```json\s*', '', candidate)
+        candidate = re.sub(r'\s*```$', '', candidate).strip()
+    elif candidate.startswith('```') and candidate.lstrip('`').strip().startswith('{'):
+        candidate = re.sub(r'^```\w*\s*', '', candidate)
+        candidate = re.sub(r'\s*```$', '', candidate).strip()
+
+    if candidate.startswith('{'):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict) and isinstance(obj.get('action'), str):
+                return obj, ''
+        except json.JSONDecodeError:
+            pass
+
+    return None, _strip_python_fences(text)
+
+
+def _execute_exploration_action(
+    action: dict[str, Any],
+    discovery: LeaderboardDiscovery,
+    fetched_pages: dict[str, LeaderboardDiscovery],
+) -> str:
+    """Run a read-only exploration action requested by the agent."""
+    act = action.get('action', '')
+    target_url = str(action.get('url') or '').strip()
+    active_disc = fetched_pages.get(target_url, discovery) if target_url else discovery
+
+    if act == 'inspect_table':
+        idx = int(action.get('table_index', 0))
+        start = int(action.get('start_row', 0))
+        limit = int(action.get('limit', 50))
+        return active_disc.inspect_table(idx, start_row=start, limit=limit)
+
+    if act == 'inspect_json':
+        idx = int(action.get('index', 0))
+        offset = int(action.get('offset', 0))
+        limit = int(action.get('limit', 4000))
+        return active_disc.inspect_json(idx, offset=offset, limit=limit)
+
+    if act == 'search_html':
+        pattern = str(action.get('pattern') or '')
+        return active_disc.search_html(pattern, url=target_url or None)
+
+    if act == 'get_html_snippet':
+        offset = int(action.get('offset', 0))
+        limit = int(action.get('limit', 4000))
+        return active_disc.get_html_snippet(url=target_url or None, offset=offset, limit=limit)
+
+    if act == 'fetch_url':
+        if not target_url:
+            return 'fetch_url error: missing "url" field.'
+        if target_url in fetched_pages:
+            return f'ALREADY FETCHED {target_url}:\n{fetched_pages[target_url].format_for_prompt(max_chars=10_000)}'
+        try:
+            sub_disc = discover_leaderboard_structure(resolve_structured_source_url(target_url))
+            fetched_pages[target_url] = sub_disc
+            return f'FETCHED {target_url}:\n{sub_disc.format_for_prompt(max_chars=10_000)}'
+        except Exception as exc:
+            return f'fetch_url error for {target_url}: {exc}'
+
+    return f'Unknown exploration action: {act!r}'
+
+
+def _build_initial_prompt(
+    *,
+    resolved_source: str,
+    collection: str,
+    organization: str,
+    schema_ver: str,
+    preview: str,
+) -> str:
+    full_eval_schema = json.dumps(schema_json('eval.schema.json'), separators=(',', ':'))
+    full_instance_schema = json.dumps(schema_json('instance_level_eval.schema.json'), separators=(',', ':'))
+    return (
+        'You are building a complete, production-ready Python 3.12+ EveryEvalEver (EEE) adapter script '
+        'for the leaderboard/data source below.\n\n'
+        f'SOURCE: {resolved_source}\n'
+        f'COLLECTION / BENCHMARK_NAME: {collection}\n'
+        f'ORGANIZATION: {organization}\n'
+        f'SCHEMA_VERSION: {schema_ver}\n\n'
+        'EXPLORATION PROTOCOL (USE THIS BEFORE WRITING CODE IF THE SOURCE HAS MULTIPLE TABLES, LINKS, OR JSON):\n'
+        'Instead of guessing from a truncated preview, you may first explore the full source by returning a single '
+        'JSON object with one of these actions:\n'
+        '- {"action": "inspect_table", "table_index": 3, "start_row": 0, "limit": 50}  (optionally "url": "..." for a fetched sub-page)\n'
+        '- {"action": "fetch_url", "url": "https://..."}  (fetch a discovered API/JSON/CSV URL, pagination page, or related benchmark page)\n'
+        '- {"action": "inspect_json", "index": 0, "offset": 0, "limit": 4000}\n'
+        '- {"action": "search_html", "pattern": "...", "url": "..."}\n'
+        '- {"action": "get_html_snippet", "url": "...", "offset": 0, "limit": 4000}\n'
+        'When you have explored all relevant tables/endpoints and are ready, return either:\n'
+        '- {"action": "write_adapter", "code": "<full python script>"}\n'
+        'OR raw Python code directly (no markdown fences).\n\n'
+        'STRICT ADAPTER CONTRACT:\n'
+        '1. Expose `parse_args(argv: list[str] | None = None)` supporting `--output-dir` (required unless '
+        '`--emit-source-version` is set) and `--emit-source-version` (prints a version/hash string and exits 0).\n'
+        '2. Actually fetch/read ALL rows, ALL relevant result tables, and ALL pages/endpoints from SOURCE. '
+        'NEVER stop at just the first table if the page has multiple result tables (e.g. overall summary + per-skill/category '
+        'breakdowns + knowledge/type splits + efficiency metrics); merge all metrics for each model into its `evaluation_results` list, '
+        'and if sub-benchmarks/pages are present, extract them too. NEVER hardcode sample rows.\n'
+        '3. When making HTTP requests in the adapter, pass a standard browser `User-Agent` header so sites do not return 403.\n'
+        '4. Write one JSON file per (benchmark, model) at:\n'
+        '   `<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`\n'
+        '   If using `every_eval_ever.helpers.io.datastore_repo_file_path`, its exact signature is:\n'
+        '   `datastore_repo_file_path(collection, model_id, developer, filename)` (4 positional args, returns `data/...`), '
+        'or simply construct `Path(args.output_dir) / benchmark_slug / developer_slug / model_slug / f"{uuid.uuid4()}.json"`.\n'
+        '5. Produce RICH, DETAILED JSON records (never minimal skeletons):\n'
+        '   - Include a separate `EvaluationResult` entry in `evaluation_results` for EVERY reported metric/column across ALL result tables '
+        '(e.g. overall mean, Best of N, Pass@k, per-category/per-skill scores, knowledge/type splits, and efficiency/cost metrics like turns, tool calls, minutes, tokens).\n'
+        '   - Populate `metric_config.evaluation_description`, `metric_config.metric_kind`, `metric_config.metric_unit`, and `evaluation_result_id`.\n'
+        '   - When confidence intervals (e.g. `95% CI: 0.742 to 0.817`), standard errors, or sample counts (`n=478`) are reported, populate '
+        '`score_details.uncertainty.confidence_interval` (`lower`, `upper`, `confidence_level`) and `score_details.details` (all values strings).\n'
+        '   - When effort/reasoning/config columns are reported, populate `generation_config.additional_details` (all values strings).\n'
+        '   - Populate `source_metadata.additional_details` with benchmark overview, task taxonomy/categories, or methodology notes found on the page (all values strings).\n'
+        '   - Validate each record with `every_eval_ever.eval_types.EvaluationLog.model_validate(rec)` before writing, '
+        'ensuring strict compliance with EEE v0.3.0 (no `<...>` placeholders, all `additional_details` and `score_details.details` values strings).\n'
+        '6. Use ONLY Python stdlib (`html.parser`, `json`, `csv`, `re`, `urllib`) + `httpx`/`requests`/`bs4` (`BeautifulSoup`)/`every_eval_ever`. '
+        'Do NOT import `pandas`, `playwright`, or `selenium`.\n\n'
+        f'EEE Record Template:\n{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
+        f'FULL EEE AGGREGATE JSON SCHEMA (eval.schema.json):\n{full_eval_schema}\n\n'
+        f'FULL EEE INSTANCE-LEVEL JSON SCHEMA (instance_level_eval.schema.json):\n{full_instance_schema}\n\n'
+        f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
+    )
+
+
 def build_adapter_from_structured_source(
     source_url_or_path: str,
     *,
@@ -116,8 +258,9 @@ def build_adapter_from_structured_source(
     publish_records: bool = False,
     local_adapter_dir: Path | None = None,
     timeout_s: int = 60,
+    max_explore_steps: int = 8,
 ) -> AdapterBuildResult:
-    """Use AI to build a reusable every_eval_ever adapter from structured data, run it, and validate."""
+    """Explore a structured/HTML source agentically, build a reusable EEE adapter, run it, and validate."""
     cfg = config or LeagentConfig.from_env()
     active_backend = backend or GeminiBackend(cfg)
     schema_ver = get_schema_version()
@@ -134,34 +277,19 @@ def build_adapter_from_structured_source(
             errors=[f'fetch_error: {exc}'],
         )
 
-    prompt = (
-        'Write a complete, production-ready Python 3.12+ EveryEvalEver (EEE) adapter script '
-        'for the leaderboard/data source below.\n\n'
-        f'SOURCE: {resolved_source}\n'
-        f'COLLECTION / BENCHMARK_NAME: {collection}\n'
-        f'ORGANIZATION: {organization}\n'
-        f'SCHEMA_VERSION: {schema_ver}\n\n'
-        'STRICT ADAPTER CONTRACT:\n'
-        '1. Expose `parse_args(argv: list[str] | None = None)` supporting `--output-dir` (required unless '
-        '`--emit-source-version` is set) and `--emit-source-version` (prints a version/hash string and exits 0).\n'
-        '2. Actually fetch/read ALL rows/pages from SOURCE (if DISCOVERED_DATA_OR_API_URLS or PAGINATION_URLS are listed '
-        'below, fetch those structured endpoints or loop across all pages). NEVER hardcode sample rows.\n'
-        '3. Write one JSON file per (benchmark, model) at:\n'
-        '   `<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`\n'
-        '   If using `every_eval_ever.helpers.io.datastore_repo_file_path`, its exact signature is:\n'
-        '   `datastore_repo_file_path(collection, model_id, developer, filename)` (4 positional args, returns `data/...`), '
-        'or simply construct `Path(args.output_dir) / benchmark_slug / developer_slug / model_slug / f"{uuid.uuid4()}.json"`.\n'
-        '4. Validate each record with `every_eval_ever.eval_types.EvaluationLog.model_validate(rec)` before writing, '
-        'ensuring strict compliance with this EEE v0.3.0 schema template (no `<...>` placeholders, all `additional_details` values strings, '
-        'valid `source_metadata`, `eval_library`, `model_info`, `evaluation_results` with `metric_config` & `score_details`).\n'
-        '5. Use ONLY Python stdlib (`html.parser`, `json`, `csv`, `re`, `urllib`) + `httpx`/`requests`/`bs4` (`BeautifulSoup`)/`every_eval_ever`. '
-        'Do NOT import `pandas`, `playwright`, or `selenium`.\n'
-        '6. Return ONLY raw Python code (no markdown fences).\n\n'
-        f'EEE Record Template:\n{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
-        f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
+    base_prompt = _build_initial_prompt(
+        resolved_source=resolved_source,
+        collection=collection,
+        organization=organization,
+        schema_ver=schema_ver,
+        preview=preview,
     )
 
-    sys_msg = 'You are an expert Python engineer writing EveryEvalEver adapters. Return valid Python code only.'
+    sys_msg = (
+        'You are an expert Python engineer building EveryEvalEver adapters. '
+        'Explore the full source first using JSON exploration actions when needed, '
+        'then return complete, valid Python adapter code.'
+    )
     result = AdapterBuildResult(success=False, adapter_key=adapter_key)
     datastore = DatastoreSync(cfg)
 
@@ -172,33 +300,76 @@ def build_adapter_from_structured_source(
         f'{repo_root}{os.pathsep}{existing_pp}' if existing_pp else repo_root
     )
 
+    fetched_pages: dict[str, LeaderboardDiscovery] = {resolved_source: discovery}
+    exploration_history: list[str] = []
+    exploration_steps = 0
+
     code = ''
     last_error = ''
-    for attempt in range(2):
-        cur_prompt = prompt if attempt == 0 else (
-            f'Fix the Python adapter below which failed with:\n{last_error}\n\n'
-            f'Original prompt context:\n{prompt[:3000]}\n\n'
-            f'Broken adapter code:\n{code}\n\n'
-            'Return ONLY the corrected raw Python code (no markdown fences).'
-        )
+    max_fix_attempts = 2
+    fix_attempt = 0
+
+    while fix_attempt <= max_fix_attempts:
+        if last_error:
+            cur_prompt = (
+                f'Fix the Python adapter below which failed with:\n{last_error}\n\n'
+                f'Original prompt context:\n{base_prompt[:3000]}\n\n'
+                f'Broken adapter code:\n{code}\n\n'
+                'Return ONLY the corrected raw Python code (no markdown fences).'
+            )
+        elif exploration_history:
+            history_block = '\n\n'.join(exploration_history[-6:])
+            remaining = max(0, max_explore_steps - exploration_steps)
+            cur_prompt = (
+                f'{base_prompt}\n\n'
+                f'EXPLORATION LOG ({exploration_steps} steps used, {remaining} remaining):\n'
+                f'{history_block}\n\n'
+                + (
+                    'Continue exploring with a JSON action if you still need more tables/URLs/details, '
+                    'or return {"action": "write_adapter", "code": "..."} / raw Python code now.'
+                    if remaining > 0
+                    else 'Exploration budget reached. Return {"action": "write_adapter", "code": "..."} or raw Python code now.'
+                )
+            )
+        else:
+            cur_prompt = base_prompt
+
         try:
             resp = active_backend.generate(cur_prompt, system=sys_msg)
-            code = _strip_python_fences(resp.text)
-            ast.parse(code)
-        except SyntaxError as exc:
-            last_error = f'syntax_error: {exc}'
-            continue
         except Exception as exc:
             return AdapterBuildResult(
                 success=False,
                 adapter_key=adapter_key,
+                exploration_steps=exploration_steps,
                 errors=[f'ai_error: {exc}'],
             )
+
+        action_obj, parsed_code = _parse_agent_response(resp.text)
+        if action_obj is not None and action_obj.get('action') in _EXPLORATION_ACTIONS and exploration_steps < max_explore_steps and not last_error:
+            exploration_steps += 1
+            obs = _execute_exploration_action(action_obj, discovery, fetched_pages)
+            exploration_history.append(
+                f'[Step {exploration_steps}] Action: {json.dumps(action_obj)}\nObservation:\n{obs[:6000]}'
+            )
+            continue
+
+        if action_obj is not None and action_obj.get('action') == 'write_adapter':
+            code = _strip_python_fences(str(action_obj.get('code') or ''))
+        else:
+            code = parsed_code
+
+        fix_attempt += 1
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            last_error = f'syntax_error: {exc}'
+            continue
 
         result = AdapterBuildResult(
             success=False,
             adapter_key=adapter_key,
             adapter_code=code,
+            exploration_steps=exploration_steps,
         )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

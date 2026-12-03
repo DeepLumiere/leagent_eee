@@ -19,7 +19,10 @@ RECORD_TEMPLATE: dict[str, Any] = {
         'source_organization_name': '<organization>',
         'source_organization_url': '<url>',
         'evaluator_relationship': 'third_party',
-        'additional_details': {},
+        'additional_details': {
+            'benchmark_description': '<concise_summary_of_benchmark_and_methodology>',
+            'source_url': '<source_url>',
+        },
     },
     'eval_library': {'name': 'leagent_eee', 'version': '0.1.0'},
     'model_info': {
@@ -33,14 +36,16 @@ RECORD_TEMPLATE: dict[str, Any] = {
     },
     'evaluation_results': [
         {
+            'evaluation_result_id': '<metric_id>',
             'evaluation_name': '<benchmark_name>',
             'source_data': {
                 'dataset_name': '<benchmark_name>',
                 'source_type': 'url',
                 'url': ['<source_url>'],
+                'additional_details': {'subset': '<optional_subset_or_table_name>'},
             },
             'metric_config': {
-                'evaluation_description': '<description>',
+                'evaluation_description': '<detailed_description_of_what_this_metric_measures>',
                 'metric_id': '<canonical_metric_id>',
                 'metric_name': '<metric_display_name>',
                 'metric_kind': 'accuracy',
@@ -50,7 +55,20 @@ RECORD_TEMPLATE: dict[str, Any] = {
                 'min_score': 0.0,
                 'max_score': 1.0,
             },
-            'score_details': {'score': 0.0},
+            'score_details': {
+                'score': 0.0,
+                'details': {'sample_count': '<optional_n>', 'notes': '<optional_context>'},
+                'uncertainty': {
+                    'confidence_interval': {
+                        'lower': 0.0,
+                        'upper': 0.0,
+                        'confidence_level': 0.95,
+                    }
+                },
+            },
+            'generation_config': {
+                'additional_details': {'reasoning_effort': '<optional_effort_level>'},
+            },
         }
     ],
 }

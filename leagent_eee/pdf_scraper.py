@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from every_eval_ever.helpers.eval_card_registry import Registry
-from every_eval_ever.schema import get_schema_version
+from every_eval_ever.schema import get_schema_version, schema_json
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.config import LeagentConfig
 from leagent_eee.extract.eee_normalizer import (
@@ -164,7 +164,9 @@ def scrape_pdf_to_eee(
         '(metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type="continuous", min_score, max_score), '
         'and numeric score_details.score matching min_score..max_score.\n\n'
         'Reference structure (replace every field with real values from the PDF):\n'
-        f'{json.dumps(RECORD_TEMPLATE, indent=2)}'
+        f'{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
+        f'FULL EEE AGGREGATE JSON SCHEMA (eval.schema.json):\n'
+        f'{json.dumps(schema_json("eval.schema.json"), separators=(",", ":"))}'
     )
     sys_msg = (
         'You are a precision scientific data extractor for EveryEvalEver. '

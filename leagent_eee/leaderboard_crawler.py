@@ -13,8 +13,13 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+DEFAULT_USER_AGENT = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+)
+
 _SCRIPT_JSON_RE = re.compile(
-    r'<script[^>]+(?:id=["\']__NEXT_DATA__["\']|type=["\']application/json["\'])[^>]*>(.*?)</script>',
+    r'<script[^>]+(?:id=["\']__NEXT_DATA__["\']|type=["\']application/(?:json|ld\+json)["\'])[^>]*>(.*?)</script>',
     re.DOTALL | re.IGNORECASE,
 )
 _HREF_RE = re.compile(r'href=["\']([^"\'#]+)["\']', re.IGNORECASE)
@@ -25,10 +30,35 @@ _API_URL_RE = re.compile(
 _PAGINATION_RE = re.compile(r'(?:[?&](?:page|p|offset|cursor)=|/page/\d+)', re.IGNORECASE)
 _STYLE_SCRIPT_RE = re.compile(r'<(?:style|script)[^>]*>.*?</(?:style|script)>', re.DOTALL | re.IGNORECASE)
 _STRUCTURED_EXTS = ('.csv', '.tsv', '.json', '.jsonl')
+_RELEVANT_LINK_KEYWORDS = (
+    'benchmark',
+    'leaderboard',
+    'result',
+    'eval',
+    'score',
+    'table',
+    'data',
+    'dataset',
+    'github.com',
+    'huggingface.co',
+    'arxiv.org',
+    'paper',
+)
+
+
+@dataclass
+class TableInfo:
+    """Metadata and rows for a single HTML table discovered on a page."""
+
+    index: int
+    page_url: str
+    heading: str
+    headers: list[str]
+    rows: list[list[str]]
 
 
 class _HtmlTableParser(HTMLParser):
-    """Lightweight stdlib HTML table + div-leaderboard row extractor."""
+    """Lightweight stdlib HTML table extractor (fallback when bs4 is unavailable)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -71,6 +101,64 @@ class _HtmlTableParser(HTMLParser):
             self._cur_cell.append(data)
 
 
+def _extract_tables_with_headings(
+    html: str,
+    page_url: str,
+    start_index: int = 0,
+) -> tuple[list[list[list[str]]], list[TableInfo]]:
+    """Extract all HTML tables along with their nearest heading/caption."""
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        raw_tables = _extract_html_tables(html)
+        infos = [
+            TableInfo(
+                index=start_index + i,
+                page_url=page_url,
+                heading='',
+                headers=t[0] if t else [],
+                rows=t,
+            )
+            for i, t in enumerate(raw_tables)
+        ]
+        return raw_tables, infos
+
+    soup = BeautifulSoup(html, 'html.parser')
+    raw_tables: list[list[list[str]]] = []
+    infos: list[TableInfo] = []
+
+    for tbl in soup.find_all('table'):
+        rows: list[list[str]] = []
+        for tr in tbl.find_all('tr'):
+            cells = [' '.join(c.get_text(' ', strip=True).split()) for c in tr.find_all(['th', 'td'])]
+            if any(cells):
+                rows.append(cells)
+        if len(rows) < 2:
+            continue
+
+        heading = ''
+        caption = tbl.find('caption')
+        if caption:
+            heading = ' '.join(caption.get_text(' ', strip=True).split())
+        if not heading:
+            prev_h = tbl.find_previous(['h1', 'h2', 'h3', 'h4'])
+            if prev_h:
+                heading = ' '.join(prev_h.get_text(' ', strip=True).split())
+
+        idx = start_index + len(raw_tables)
+        raw_tables.append(rows)
+        infos.append(
+            TableInfo(
+                index=idx,
+                page_url=page_url,
+                heading=heading[:160],
+                headers=rows[0],
+                rows=rows,
+            )
+        )
+    return raw_tables, infos
+
+
 def _extract_div_leaderboard_rows(html: str) -> list[str]:
     """Extract compact text/attr summaries for div-based leaderboard rows (Webflow/ARIA/etc.)."""
     try:
@@ -107,6 +195,31 @@ def _extract_div_leaderboard_rows(html: str) -> list[str]:
     return rows
 
 
+def _extract_related_links(html: str, page_url: str) -> list[dict[str, str]]:
+    """Extract relevant anchor links (sibling benchmarks, datasets, GitHub/HF/arXiv)."""
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return []
+
+    soup = BeautifulSoup(html, 'html.parser')
+    links: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for a in soup.find_all('a', href=True):
+        raw_href = str(a.get('href') or '').strip()
+        if not raw_href or raw_href.startswith(('#', 'mailto:', 'javascript:', 'tel:')):
+            continue
+        full = urljoin(page_url, raw_href)
+        if full == page_url or full in seen:
+            continue
+        text = ' '.join(a.get_text(' ', strip=True).split())[:100]
+        combined = f'{full.lower()} {text.lower()}'
+        if any(kw in combined for kw in _RELEVANT_LINK_KEYWORDS):
+            seen.add(full)
+            links.append({'text': text, 'url': full})
+    return links
+
+
 def _extract_body_html_snippet(html: str, max_chars: int = 5000) -> str:
     """Return clean body HTML (without <style>/<script>) centered on leaderboard rows if present."""
     cleaned = _STYLE_SCRIPT_RE.sub('', html)
@@ -128,12 +241,66 @@ class LeaderboardDiscovery:
     pages_crawled: list[str] = field(default_factory=list)
     data_urls: list[str] = field(default_factory=list)
     pagination_urls: list[str] = field(default_factory=list)
+    related_links: list[dict[str, str]] = field(default_factory=list)
     embedded_json_samples: list[str] = field(default_factory=list)
     html_tables: list[list[list[str]]] = field(default_factory=list)
+    tables_info: list[TableInfo] = field(default_factory=list)
     div_rows: list[str] = field(default_factory=list)
+    pages_html: dict[str, str] = field(default_factory=dict)
     preview_text: str = ''
 
-    def format_for_prompt(self, max_chars: int = 12_000) -> str:
+    def inspect_table(self, table_index: int, start_row: int = 0, limit: int = 50) -> str:
+        """Return full rows for a specific discovered table."""
+        if table_index < 0 or table_index >= len(self.tables_info):
+            return f'Invalid table_index={table_index}. Available: 0..{max(0, len(self.tables_info) - 1)}'
+        info = self.tables_info[table_index]
+        end_row = min(len(info.rows), start_row + max(1, limit))
+        sliced = info.rows[max(0, start_row) : end_row]
+        return (
+            f'TABLE {info.index} (heading={info.heading!r}, page={info.page_url}, '
+            f'showing rows {start_row}..{end_row - 1} of {len(info.rows)}):\n'
+            + json.dumps(sliced, indent=2, ensure_ascii=False)
+        )
+
+    def inspect_json(self, index: int = 0, offset: int = 0, limit: int = 4000) -> str:
+        """Return a slice of an embedded JSON blob."""
+        if index < 0 or index >= len(self.embedded_json_samples):
+            return f'Invalid json index={index}. Available: 0..{max(0, len(self.embedded_json_samples) - 1)}'
+        blob = self.embedded_json_samples[index]
+        end = min(len(blob), max(0, offset) + max(1, limit))
+        return f'EMBEDDED_JSON[{index}] ({offset}..{end} of {len(blob)} chars):\n{blob[max(0, offset):end]}'
+
+    def search_html(self, pattern: str, url: str | None = None, max_matches: int = 10) -> str:
+        """Search cached HTML pages for a regex/substring and return surrounding context."""
+        target_urls = [url] if url and url in self.pages_html else list(self.pages_html.keys())
+        if not target_urls:
+            return 'No cached HTML pages available.'
+        try:
+            rx = re.compile(pattern, re.IGNORECASE)
+        except re.error:
+            rx = re.compile(re.escape(pattern), re.IGNORECASE)
+
+        hits: list[str] = []
+        for u in target_urls:
+            cleaned = _STYLE_SCRIPT_RE.sub('', self.pages_html[u])
+            for m in rx.finditer(cleaned):
+                lo = max(0, m.start() - 180)
+                hi = min(len(cleaned), m.end() + 260)
+                hits.append(f'[{u} @ {m.start()}]: {cleaned[lo:hi]}')
+                if len(hits) >= max_matches:
+                    return '\n---\n'.join(hits)
+        return '\n---\n'.join(hits) if hits else f'No matches for {pattern!r}.'
+
+    def get_html_snippet(self, url: str | None = None, offset: int = 0, limit: int = 4000) -> str:
+        """Return a cleaned body HTML slice for a cached page."""
+        target = url if url and url in self.pages_html else (self.pages_crawled[0] if self.pages_crawled else '')
+        if not target or target not in self.pages_html:
+            return f'Page {url!r} not in cache. Available: {list(self.pages_html.keys())}'
+        cleaned = _STYLE_SCRIPT_RE.sub('', self.pages_html[target])
+        end = min(len(cleaned), max(0, offset) + max(1, limit))
+        return f'HTML[{target}] ({offset}..{end} of {len(cleaned)} chars):\n{cleaned[max(0, offset):end]}'
+
+    def format_for_prompt(self, max_chars: int = 16_000) -> str:
         parts: list[str] = [
             f'ROOT_URL: {self.root_url}',
             f'SOURCE_KIND: {self.source_kind}',
@@ -143,18 +310,42 @@ class LeaderboardDiscovery:
             parts.append(f'DISCOVERED_DATA_OR_API_URLS: {self.data_urls[:20]}')
         if self.pagination_urls:
             parts.append(f'PAGINATION_URLS: {self.pagination_urls[:20]}')
+        if self.related_links:
+            links_preview = '\n'.join(
+                f'  - {lnk["text"] or "(no text)"} -> {lnk["url"]}'
+                for lnk in self.related_links[:25]
+            )
+            parts.append(f'RELATED_LINKS ({len(self.related_links)} total):\n{links_preview}')
         if self.embedded_json_samples:
-            parts.append(f'EMBEDDED_JSON_SAMPLE:\n{self.embedded_json_samples[0][:2500]}')
-        if self.html_tables:
-            sample_tables = [t[:15] for t in self.html_tables[:3]]
-            parts.append(f'HTML_TABLES_SAMPLE ({len(self.html_tables)} total):\n{json.dumps(sample_tables, indent=2)}')
+            blob_lines = [
+                f'  [{i}] ({len(b)} chars): {b[:350]}'
+                for i, b in enumerate(self.embedded_json_samples[:5])
+            ]
+            parts.append(f'EMBEDDED_JSON_BLOBS ({len(self.embedded_json_samples)} total):\n' + '\n'.join(blob_lines))
+        if self.tables_info:
+            table_summaries: list[str] = []
+            for info in self.tables_info:
+                sample_rows = info.rows[:4]
+                table_summaries.append(
+                    f'  [Table {info.index}] heading={info.heading!r} | rows={len(info.rows)} | '
+                    f'headers={info.headers}\n    sample={json.dumps(sample_rows, ensure_ascii=False)}'
+                )
+            parts.append(
+                f'HTML_TABLES_INVENTORY ({len(self.tables_info)} total tables):\n'
+                + '\n'.join(table_summaries)
+            )
+        elif self.html_tables:
+            sample_tables = [t[:15] for t in self.html_tables]
+            parts.append(
+                f'HTML_TABLES_SAMPLE ({len(self.html_tables)} total):\n{json.dumps(sample_tables, indent=2)}'
+            )
         if self.div_rows:
             parts.append(
                 f'DIV_LEADERBOARD_ROWS ({len(self.div_rows)} total, sample):\n'
                 + '\n'.join(self.div_rows[:25])
             )
         if self.preview_text:
-            parts.append(f'HTML_OR_RAW_STRUCTURE_SAMPLE:\n{self.preview_text[:4500]}')
+            parts.append(f'HTML_OR_RAW_STRUCTURE_SAMPLE:\n{self.preview_text[:3500]}')
         return '\n\n'.join(parts)[:max_chars]
 
 
@@ -183,7 +374,12 @@ def discover_leaderboard_structure(
         )
 
     def _default_get(u: str) -> str:
-        resp = httpx.get(u, follow_redirects=True, timeout=30.0)
+        resp = httpx.get(
+            u,
+            headers={'User-Agent': DEFAULT_USER_AGENT},
+            follow_redirects=True,
+            timeout=30.0,
+        )
         resp.raise_for_status()
         return resp.text
 
@@ -210,6 +406,7 @@ def discover_leaderboard_structure(
     visited: set[str] = set()
     seen_data: set[str] = set()
     seen_pages: set[str] = set()
+    seen_links: set[str] = set()
 
     while queue and len(discovery.pages_crawled) < max_pages:
         page_url = queue.pop(0)
@@ -222,13 +419,24 @@ def discover_leaderboard_structure(
             continue
 
         discovery.pages_crawled.append(page_url)
-        discovery.html_tables.extend(_extract_html_tables(html))
+        discovery.pages_html[page_url] = html
+
+        raw_tables, infos = _extract_tables_with_headings(
+            html, page_url, start_index=len(discovery.html_tables)
+        )
+        discovery.html_tables.extend(raw_tables)
+        discovery.tables_info.extend(infos)
         discovery.div_rows.extend(_extract_div_leaderboard_rows(html))
+
+        for lnk in _extract_related_links(html, page_url):
+            if lnk['url'] not in seen_links:
+                seen_links.add(lnk['url'])
+                discovery.related_links.append(lnk)
 
         for m in _SCRIPT_JSON_RE.findall(html):
             snippet = m.strip()
-            if snippet and len(discovery.embedded_json_samples) < 3:
-                discovery.embedded_json_samples.append(snippet[:3000])
+            if snippet:
+                discovery.embedded_json_samples.append(snippet)
 
         for raw_href in _HREF_RE.findall(html):
             full = urljoin(page_url, raw_href.strip())

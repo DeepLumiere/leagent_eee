@@ -233,3 +233,103 @@ def test_leaderboard_crawler_discovers_pagination_tables_and_api_urls() -> None:
     assert len(disc.html_tables) == 2
     assert 'https://lb.example/api/leaderboard.json' in disc.data_urls
 
+
+def test_leaderboard_crawler_inventories_all_tables_and_supports_inspection() -> None:
+    html = (
+        '<html><body>'
+        '<h2>Taxonomy</h2><table><tr><th>Cat</th><th>Share</th></tr><tr><td>A</td><td>50%</td></tr></table>'
+        '<h2>Summary</h2><table><tr><th>Model</th><th>Mean</th></tr><tr><td>M1</td><td>0.8</td></tr></table>'
+        '<h2>Paired</h2><table><tr><th>Comp</th><th>Diff</th></tr><tr><td>A vs B</td><td>0.1</td></tr></table>'
+        '<h2>Skills</h2><table><tr><th>Model</th><th>Extraction</th></tr><tr><td>M1</td><td>95%</td></tr></table>'
+        '<a href="/benchmark/other-bench">Other Bench</a>'
+        '</body></html>'
+    )
+    disc = discover_leaderboard_structure('https://lb.example/bench', fetcher=lambda u: html)
+    assert len(disc.tables_info) == 4
+    assert [t.heading for t in disc.tables_info] == ['Taxonomy', 'Summary', 'Paired', 'Skills']
+    prompt_view = disc.format_for_prompt()
+    assert '[Table 3]' in prompt_view
+    assert "heading='Skills'" in prompt_view
+    assert 'https://lb.example/benchmark/other-bench' in prompt_view
+    inspected = disc.inspect_table(3)
+    assert 'Extraction' in inspected and '95%' in inspected
+
+
+def test_adapter_builder_supports_multi_step_exploration(tmp_path: Path) -> None:
+    cfg = LeagentConfig(local_cache_dir=tmp_path, dry_run=True)
+    csv_file = tmp_path / 'leaderboard.csv'
+    csv_file.write_text('Model,Developer,Score\nGemini-4-Neon,google,86.4\n', encoding='utf-8')
+
+    adapter_code = f'''
+import argparse, csv, json, uuid
+from pathlib import Path
+from every_eval_ever.schema import get_schema_version
+
+SOURCE = {str(csv_file.resolve())!r}
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("--output-dir", default="")
+    p.add_argument("--emit-source-version", action="store_true")
+    return p.parse_args(argv)
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.emit_source_version:
+        print("v1.0")
+        return 0
+    out_root = Path(args.output_dir)
+    with open(SOURCE, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            dev, model = row["Developer"], row["Model"]
+            rec = {{
+                "schema_version": get_schema_version(),
+                "evaluation_id": f"bench/{{dev}}/{{model}}/1764660000",
+                "retrieved_timestamp": "1764660000",
+                "source_metadata": {{
+                    "source_type": "documentation",
+                    "source_organization_name": "TestOrg",
+                    "evaluator_relationship": "third_party",
+                    "additional_details": {{}},
+                }},
+                "eval_library": {{"name": "test_adapter", "version": "1.0"}},
+                "model_info": {{
+                    "name": model,
+                    "id": f"{{dev}}/{{model}}",
+                    "developer": dev,
+                    "additional_details": {{"deployment_type": "externally_managed", "model_availability": "closed_weights"}},
+                }},
+                "evaluation_results": [{{
+                    "evaluation_name": "Bench",
+                    "source_data": {{"dataset_name": "Bench", "source_type": "other"}},
+                    "metric_config": {{"metric_id": "accuracy", "lower_is_better": False, "score_type": "continuous", "min_score": 0.0, "max_score": 100.0}},
+                    "score_details": {{"score": float(row["Score"])}},
+                }}],
+            }}
+            dest = out_root / "bench" / dev / model / f"{{uuid.uuid4()}}.json"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(json.dumps(rec), encoding="utf-8")
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        SimpleNamespace(text=json.dumps({'action': 'get_html_snippet', 'offset': 0, 'limit': 500})),
+        SimpleNamespace(text=json.dumps({'action': 'write_adapter', 'code': adapter_code})),
+    ]
+    backend = GeminiBackend(cfg, client=mock_client)
+
+    res = build_adapter_from_structured_source(
+        str(csv_file),
+        collection='bench',
+        organization='TestOrg',
+        config=cfg,
+        backend=backend,
+    )
+    assert res.success is True, res.errors
+    assert res.exploration_steps == 1
+    assert res.records_count == 1
+
