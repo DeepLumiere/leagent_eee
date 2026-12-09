@@ -412,7 +412,7 @@ def register_local_adapters(
     return registered
 
 
-def _quarantine_full_record(
+def _resolve_or_quarantine_full_record(
     raw_item: dict[str, Any],
     *,
     bid: str | None,
@@ -423,14 +423,17 @@ def _quarantine_full_record(
     eff_catalog: CatalogStore,
     resolver: ModelResolver,
     eff_store: StateStore,
-) -> int:
-    """Quarantine evaluation results from an unplaced/unknown-developer record."""
+) -> tuple[list[dict[str, Any]], int]:
+    """Attempt to resolve an unknown-developer record via ``hydrate_thin_score``, or quarantine it."""
     mi = raw_item.get('model_info') or {}
     m_raw = str(mi.get('name') or mi.get('id') or '').strip()
     d_raw = mi.get('developer')
+    if d_raw and str(d_raw).strip().lower() in {'unknown', 'invalid', 'unspecified', 'none', 'n/a'}:
+        d_raw = None
     sm = raw_item.get('source_metadata') or {}
     el = raw_item.get('eval_library') or {}
-    count = 0
+    recovered: list[dict[str, Any]] = []
+    quarantined = 0
     for er in raw_item.get('evaluation_results') or []:
         if not isinstance(er, dict):
             continue
@@ -455,10 +458,12 @@ def _quarantine_full_record(
             source_url=src_url,
             adapter_key=akey,
         )
-        if h_q.quarantine_entry is not None:
+        if h_q.hydrated and h_q.record is not None:
+            recovered.append(h_q.record)
+        elif h_q.quarantine_entry is not None:
             quarantine_score(eff_store, h_q.quarantine_entry)
-            count += 1
-    return count
+            quarantined += 1
+    return recovered, quarantined
 
 
 def sync_sources(
@@ -794,7 +799,7 @@ def sync_sources(
                         d_raw = mi.get('developer')
                         m_res = resolver.resolve(m_raw, str(d_raw) if d_raw else None)
                         if not m_res.resolved:
-                            quarantined_count += _quarantine_full_record(
+                            _, q_added = _resolve_or_quarantine_full_record(
                                 raw_item,
                                 bid=bid,
                                 src_bid=src.get('benchmark_id'),
@@ -805,6 +810,7 @@ def sync_sources(
                                 resolver=resolver,
                                 eff_store=eff_store,
                             )
+                            quarantined_count += q_added
                             continue
 
                     rec = normalize_extracted_record(
@@ -843,7 +849,7 @@ def sync_sources(
                         for e in vrep.errors[:3]
                     )
                     if 'model developer must be known' in err_txt.lower():
-                        q_added = _quarantine_full_record(
+                        rec_list, q_added = _resolve_or_quarantine_full_record(
                             raw_item,
                             bid=bid,
                             src_bid=src.get('benchmark_id'),
@@ -854,6 +860,36 @@ def sync_sources(
                             resolver=resolver,
                             eff_store=eff_store,
                         )
+                        if rec_list:
+                            for rec_fixed in rec_list:
+                                fp_fixed = _record_fingerprint(rec_fixed)
+                                if fp_fixed in known_hashes or fp_fixed in batch_hashes:
+                                    skipped_duplicate += 1
+                                    continue
+                                batch_hashes.add(fp_fixed)
+                                rp_fixed, pe_fixed = stage_path_for_record(
+                                    rec_fixed,
+                                    default_collection=default_bench_name or akey,
+                                )
+                                sp_fixed = eff_datastore.stage_record(rp_fixed, rec_fixed)
+                                vr_fixed = validate_aggregate(
+                                    sp_fixed,
+                                    repo_path=rp_fixed,
+                                    available_files={rp_fixed},
+                                    run_semantic_checks=True,
+                                    registry_check=True,
+                                    registry_overlay=overlay,
+                                    stage_unknown_registry=False,
+                                )
+                                if not pe_fixed and vr_fixed.valid:
+                                    valid_files.append((rp_fixed, sp_fixed))
+                                    new_hashes.append(fp_fixed)
+                                else:
+                                    sp_fixed.unlink(missing_ok=True)
+                                    failed_validation += 1
+                                    item_errors.append(f'{sid}[{rp_fixed}]: {pe_fixed or vr_fixed.errors[:1]}')
+                            quarantined_count += q_added
+                            continue
                         if q_added > 0:
                             quarantined_count += q_added
                             continue
