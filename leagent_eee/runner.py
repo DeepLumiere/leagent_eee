@@ -493,7 +493,9 @@ def sync_sources(
     runner_fn = subproc_runner or subprocess.run
     sources_dirty = False
     benchmarks_dirty = False
+    models_dirty = False
     ledger_dirty = False
+    known_models = eff_catalog.load_models()
     now_iso = _now_iso()
 
     for item_kind, src, bid, bcard in work_items:
@@ -815,6 +817,26 @@ def sync_sources(
 
                 valid_files.append((repo_path, staged_path))
                 new_hashes.append(rec_fp)
+                mi = rec.get('model_info')
+                if isinstance(mi, dict):
+                    mid = str(mi.get('id') or '').strip()
+                    mname = str(mi.get('name') or mid).strip()
+                    mdev = str(mi.get('developer') or '').strip()
+                    if mid and mdev and mid not in known_models:
+                        mdetails = mi.get('additional_details') if isinstance(mi.get('additional_details'), dict) else {}
+                        mcard = {
+                            'id': mid,
+                            'name': mname,
+                            'developer': mdev,
+                            'aliases': [mname] if mname and mname != mid else [],
+                            'additional_details': {
+                                'deployment_type': str(mdetails.get('deployment_type') or 'unknown'),
+                                'model_availability': str(mdetails.get('model_availability') or 'unknown'),
+                            },
+                        }
+                        eff_catalog.upsert_model(mcard, commit=False)
+                        known_models[mid] = mcard
+                        models_dirty = True
 
             if failed_validation > 0:
                 err_msg = '; '.join(item_errors[:3]) or f'{sid}: validation failed for {failed_validation} record(s)'
@@ -916,7 +938,7 @@ def sync_sources(
         )
     if sources_dirty:
         eff_catalog.save_sources(sources)
-    if benchmarks_dirty:
+    if benchmarks_dirty or models_dirty:
         eff_catalog.save_all()
 
     return report
