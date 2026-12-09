@@ -65,7 +65,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          args=(onboard-queue --limit "${LIMIT}" --kind "${KIND}" --adapter-dir leagent_eee/adapters --json)
+          args=(onboard-queue --limit "${LIMIT}" --kind "${KIND}" --adapter-dir leagent_eee/adapters --auto-register-models --json)
           if [ "${DRY_RUN}" = "true" ]; then
             args+=(--dry-run)
           fi

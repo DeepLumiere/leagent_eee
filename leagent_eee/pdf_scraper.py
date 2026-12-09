@@ -126,6 +126,119 @@ def split_record_by_benchmark(rec: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _expand_compact_extraction(
+    parsed: Any,
+    *,
+    organization: str,
+    benchmark_hint: str,
+    source_url: str,
+    schema_ver: str,
+    ts: str,
+) -> list[dict[str, Any]]:
+    """Expand compact ``{"benchmark": ..., "rows": [...]}`` into EEE-like dicts, or pass through ``records``."""
+    if not isinstance(parsed, dict) or not isinstance(parsed.get('rows'), list):
+        return extract_record_list(parsed)
+
+    bmeta = parsed.get('benchmark') if isinstance(parsed.get('benchmark'), dict) else {}
+    default_eval_name = str(
+        bmeta.get('evaluation_name') or benchmark_hint or 'extracted_benchmark'
+    ).strip()
+    org_name = str(bmeta.get('source_organization_name') or organization or '').strip()
+    eval_rel = str(bmeta.get('evaluator_relationship') or 'third_party').strip()
+    if eval_rel not in {'first_party', 'third_party', 'collaborative', 'other'}:
+        eval_rel = 'third_party'
+    metric_configs = bmeta.get('metric_configs') if isinstance(bmeta.get('metric_configs'), dict) else {}
+    desc = str(bmeta.get('description') or '').strip()
+
+    out: list[dict[str, Any]] = []
+    for row in parsed['rows']:
+        if not isinstance(row, dict):
+            continue
+        model_name = str(row.get('model') or row.get('model_name') or '').strip()
+        if not model_name:
+            continue
+        dev = str(row.get('developer') or '').strip()
+        harness = str(row.get('harness') or '').strip()
+        effort = str(row.get('effort') or row.get('setting') or '').strip()
+        row_bench = str(row.get('benchmark') or default_eval_name).strip() or default_eval_name
+
+        scores_map: dict[str, Any] = {}
+        if isinstance(row.get('scores'), dict):
+            scores_map = dict(row['scores'])
+        elif row.get('score') is not None:
+            m_label = str(row.get('metric') or 'score').strip() or 'score'
+            scores_map = {m_label: row['score']}
+
+        eval_results: list[dict[str, Any]] = []
+        for metric_key, raw_val in scores_map.items():
+            if raw_val is None or isinstance(raw_val, bool):
+                continue
+            try:
+                num_val = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+            mc_src = metric_configs.get(metric_key) if isinstance(metric_configs.get(metric_key), dict) else {}
+            mc = {
+                'evaluation_description': str(mc_src.get('evaluation_description') or desc or f'{row_bench} {metric_key}'),
+                'metric_id': str(mc_src.get('metric_id') or re.sub(r'[^a-z0-9_]+', '_', metric_key.lower()).strip('_') or 'score'),
+                'metric_name': str(mc_src.get('metric_name') or metric_key),
+                'metric_kind': str(mc_src.get('metric_kind') or 'accuracy'),
+                'metric_unit': str(mc_src.get('metric_unit') or ('percent' if num_val > 1.0 else 'proportion')),
+                'lower_is_better': bool(mc_src.get('lower_is_better', False)),
+                'score_type': str(mc_src.get('score_type') or 'continuous'),
+                'min_score': mc_src.get('min_score', 0.0),
+                'max_score': mc_src.get('max_score', 100.0 if num_val > 1.0 else 1.0),
+            }
+            er_item: dict[str, Any] = {
+                'evaluation_name': row_bench,
+                'source_data': {
+                    'dataset_name': row_bench,
+                    'source_type': 'url' if source_url else 'private',
+                    **({'url': [source_url]} if source_url else {}),
+                    'additional_details': {'subset': str(metric_key)},
+                },
+                'metric_config': mc,
+                'score_details': {'score': num_val},
+            }
+            gen_details: dict[str, str] = {}
+            if effort:
+                gen_details['reasoning_effort'] = effort
+            if harness:
+                gen_details['harness'] = harness
+            if gen_details:
+                er_item['generation_config'] = {'additional_details': gen_details}
+            eval_results.append(er_item)
+
+        if not eval_results:
+            continue
+
+        rec: dict[str, Any] = {
+            'schema_version': schema_ver,
+            'retrieved_timestamp': ts,
+            'source_metadata': {
+                'source_name': row_bench,
+                'source_type': 'documentation',
+                'source_organization_name': org_name or 'unspecified',
+                'evaluator_relationship': eval_rel,
+                'additional_details': {
+                    **({'benchmark_description': desc} if desc else {}),
+                    **({'source_url': source_url} if source_url else {}),
+                },
+            },
+            'eval_library': {
+                'name': harness or 'leagent_eee',
+                'version': '0.1.0',
+            },
+            'model_info': {
+                'name': model_name,
+                'developer': dev,
+            },
+            'evaluation_results': eval_results,
+        }
+        out.append(rec)
+    return out
+
+
 def scrape_pdf_to_eee(
     pdf_url_or_path: str,
     *,
@@ -145,28 +258,20 @@ def scrape_pdf_to_eee(
     ts = str(int(time.time()))
 
     base_prompt = (
-        'Inspect ALL pages, ALL tables, AND ALL embedded images/charts/figures in this PDF and extract EVERY real model '
-        'evaluation result into EveryEvalEver (EEE) JSON.\n'
-        f'Schema version: {schema_ver}\n'
+        'Inspect ALL pages, ALL tables, AND ALL embedded images/charts/figures in this PDF and extract EVERY evaluated '
+        'model/system row and EVERY metric column.\n'
         f'Source URL: {source_url or "local_pdf"}\n'
         f'Organization hint: {organization or "infer from PDF"}\n'
         f'Benchmark hint: {benchmark_hint or "infer each benchmark name from PDF tables/charts"}\n\n'
         'STRICT RULES:\n'
-        '1. Return ONLY a JSON object {"records": [ ... ]}.\n'
-        '2. Read BOTH text tables AND score charts/images carefully. Extract every benchmark and EVERY evaluated model '
-        'shown (the main model AND every comparison/baseline model in the tables/charts), each as its own record.\n'
-        '3. NEVER use placeholder strings like "<model_name>", "<benchmark>", "extracted_model", or dummy 0.0 scores.\n'
-        '4. Set source_metadata.source_type="documentation", source_metadata.evaluator_relationship="first_party" '
-        '(if published by the model developer) or "third_party", and real source_organization_name.\n'
-        '5. Set model_info.name, model_info.id (e.g. "google/gemini-4-neon"), model_info.developer, '
-        'and model_info.additional_details.{deployment_type, model_availability}.\n'
-        '6. For each item in evaluation_results: set real evaluation_name (benchmark name), source_data, metric_config '
-        '(metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type="continuous", min_score, max_score), '
-        'and numeric score_details.score matching min_score..max_score.\n\n'
-        'Reference structure (replace every field with real values from the PDF):\n'
-        f'{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
-        f'FULL EEE AGGREGATE JSON SCHEMA (eval.schema.json):\n'
-        f'{json.dumps(schema_json("eval.schema.json"), separators=(",", ":"))}'
+        '1. Return ONLY a compact JSON object with two keys: "benchmark" and "rows" (do NOT repeat schema boilerplate per row).\n'
+        '2. In "rows", include EVERY evaluated model/system in the tables/charts (e.g. all 19+ rows, not just the top 1), '
+        'with "model", "developer" (canonical org like "openai", "anthropic", "google", "meta-llama", "Qwen", "deepseek-ai", "xai", "zai", "moonshotai", "minimax", "bytedance", etc.), '
+        'optional "harness" and "effort", and "scores" mapping every table column/metric name to its numeric score.\n'
+        '3. NEVER use placeholder strings or dummy 0.0 scores. Omit non-numeric cells or summary/mean rows.\n'
+        '4. In "benchmark", set "evaluation_name", "source_organization_name", "evaluator_relationship" ("first_party" or "third_party"), '
+        '"description", and "metric_configs" keyed by each metric name in "scores" with {metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type, min_score, max_score}.\n'
+        f'Schema version target: {schema_ver}.\n'
     )
     sys_msg = (
         'You are a precision scientific data extractor for EveryEvalEver. '
@@ -219,7 +324,14 @@ def scrape_pdf_to_eee(
             errors=[f'ai_non_json: {raw_preview}'],
         )
 
-    raw_records = extract_record_list(resp.parsed)
+    raw_records = _expand_compact_extraction(
+        resp.parsed,
+        organization=organization,
+        benchmark_hint=benchmark_hint,
+        source_url=source_url,
+        schema_ver=schema_ver,
+        ts=ts,
+    )
     if not raw_records:
         return PdfScrapeResult(
             source=pdf_url_or_path,

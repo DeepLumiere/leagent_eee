@@ -356,18 +356,21 @@ def onboard_paper(
         dev_raw = str(mi.get('developer') or '').strip()
         model_lookup = model_id_raw or model_name_raw
 
-        if auto_register_models and model_lookup:
-            res_check = resolver.resolve(model_lookup, dev_raw or None)
+        if (
+            auto_register_models
+            and model_lookup
+            and dev_raw
+            and dev_raw.lower() not in {'unknown', 'invalid', 'unspecified', 'none', 'n/a'}
+        ):
+            res_check = resolver.resolve(model_lookup, dev_raw)
             if not res_check.resolved:
                 m_details = mi.get('additional_details') if isinstance(mi.get('additional_details'), dict) else {}
-                reg_id = model_id_raw or (
-                    f'{dev_raw}/{model_name_raw}' if dev_raw else f'unspecified/{model_name_raw}'
-                )
+                reg_id = model_id_raw or f'{dev_raw}/{model_name_raw}'
                 eff_catalog.upsert_model(
                     {
                         'id': reg_id,
                         'name': model_name_raw or reg_id,
-                        'developer': dev_raw or 'unspecified',
+                        'developer': dev_raw,
                         'aliases': [model_name_raw] if model_name_raw and model_name_raw != reg_id else [],
                         'settingAliases': [],
                         'deployment_type': str(m_details.get('deployment_type') or 'unknown'),
