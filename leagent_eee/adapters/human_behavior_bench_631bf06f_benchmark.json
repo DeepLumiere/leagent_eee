@@ -1,0 +1,82 @@
+{
+  "benchmark_id": "human-behavior-bench",
+  "evaluation_name": "Human Behavior Bench",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "human_behavior_bench_631bf06f",
+  "source_id": "human_behavior_bench_631bf06f_leaderboard",
+  "source_metadata": {
+    "source_name": "Human Behavior Bench",
+    "source_type": "documentation",
+    "source_organization_name": "Rehearsals",
+    "source_organization_url": "https://www.runrehearsals.com",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "How well can AI predict human decisions? Explore 1,199 evaluation tasks grounded in responses.",
+      "source_url": "https://www.runrehearsals.com/human-behavior-bench"
+    }
+  },
+  "source_data": {
+    "dataset_name": "Human Behavior Bench",
+    "source_type": "url",
+    "url": [
+      "https://www.runrehearsals.com/human-behavior-bench"
+    ],
+    "additional_details": {
+      "subset": "overall"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Distribution agreement score ranging from 0 to 100 measuring how well the prediction system matches human behavior distributions.",
+    "metric_id": "distribution_agreement",
+    "metric_name": "Distribution agreement 0-100",
+    "metric_kind": "accuracy",
+    "metric_unit": "points",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 100.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "distribution_agreement": {
+      "evaluation_description": "Distribution agreement score ranging from 0 to 100 measuring how well the prediction system matches human behavior distributions.",
+      "metric_id": "distribution_agreement",
+      "metric_name": "Distribution agreement 0-100",
+      "metric_kind": "accuracy",
+      "metric_unit": "points",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "leagent_eee",
+    "version": "0.1.0",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://www.runrehearsals.com/human-behavior-bench"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 7
+}
