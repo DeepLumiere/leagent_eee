@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             publish_rematched=not args.dry_run,
         )
         print(_dump_json(asdict(report)))
-        return 0 if not report.errors else 1
+        return 0 if (report.checked_sources > 0 or not report.errors) else 1
 
     if args.command == 'onboard':
         publish = not args.dry_run

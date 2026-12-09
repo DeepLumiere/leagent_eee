@@ -868,6 +868,7 @@ def test_cli_help_json_dry_run_and_require_auth(tmp_path: Path, monkeypatch, cap
         assert cmd in proc.stdout
 
     monkeypatch.setenv('LEAGENT_CACHE_DIR', str(tmp_path))
+    monkeypatch.setenv('LEAGENT_ADAPTERS_DIR', str(tmp_path / 'empty_adapters'))
     cfg = LeagentConfig.from_env(dry_run=True)
     store = StateStore(cfg)
     store.init_repo_layout()

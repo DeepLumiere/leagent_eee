@@ -451,6 +451,7 @@ def test_e2e_4step_chain_discover_onboard_check_sync_rematch_cli(
 
     monkeypatch.setattr('httpx.get', _fake_httpx_get)
     monkeypatch.setattr('httpx.Client', _FakeHttpxClient)
+    monkeypatch.setenv('LEAGENT_ADAPTERS_DIR', str(tmp_path / 'merged_adapters'))
 
     # Mock GeminiBackend at PDF/Adapter boundaries only
     class _FakePdfGeminiBackend:

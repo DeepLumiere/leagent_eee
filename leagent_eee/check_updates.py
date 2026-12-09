@@ -18,6 +18,7 @@ from leagent_eee.registry.catalog_store import CatalogStore
 from leagent_eee.runner import (
     DEFAULT_USER_AGENT,
     probe_adapter_source_version,
+    register_local_adapters,
     resolve_adapter_target,
 )
 from leagent_eee.state.hf_sync import DatastoreSync, StateStore
@@ -111,9 +112,13 @@ def check_updates(
     eff_store = store or StateStore(cfg, require_auth=not cfg.dry_run)
     eff_store.init_repo_layout()
     eff_catalog = catalog or CatalogStore(eff_store)
+    register_local_adapters(eff_catalog, local_adapters_dir=local_adapters_dir)
     eff_datastore = datastore or DatastoreSync(cfg)
 
     sources = copy.deepcopy(eff_catalog.load_sources())
+    for s in sources:
+        if isinstance(s, dict) and s.get('url') == 'https://allenai.org/benchmarks':
+            s['url'] = 'https://huggingface.co/allenai'
     benchmarks = eff_catalog.load_benchmarks()
     report = CheckUpdatesReport()
     now_iso = _now_iso()

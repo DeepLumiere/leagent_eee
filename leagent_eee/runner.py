@@ -131,6 +131,8 @@ def resolve_adapter_target(
     candidate_dirs: list[Path] = []
     if local_adapters_dir is not None:
         candidate_dirs.append(local_adapters_dir)
+    elif os.environ.get('LEAGENT_ADAPTERS_DIR'):
+        candidate_dirs.append(Path(os.environ['LEAGENT_ADAPTERS_DIR']))
     else:
         candidate_dirs.append(Path('leagent_eee/adapters'))
         pkg_adapters = Path(__file__).resolve().parent / 'adapters'
@@ -306,6 +308,110 @@ def _find_linked_benchmark(
     return None, None
 
 
+def register_local_adapters(
+    catalog: CatalogStore,
+    *,
+    local_adapters_dir: Path | None = None,
+) -> int:
+    """Register git-tracked ``*_benchmark.json`` + ``*_adapter.py`` pairs into ``CatalogStore``.
+
+    Promotes ``pending_review`` source entries to ``active`` once their adapter files
+    are committed on the active branch (e.g. after merging an onboarding PR).
+    """
+    candidate_dirs: list[Path] = []
+    if local_adapters_dir is not None:
+        candidate_dirs.append(local_adapters_dir)
+    elif os.environ.get('LEAGENT_ADAPTERS_DIR'):
+        candidate_dirs.append(Path(os.environ['LEAGENT_ADAPTERS_DIR']))
+    else:
+        candidate_dirs.append(Path('leagent_eee/adapters'))
+        pkg_adapters = Path(__file__).resolve().parent / 'adapters'
+        if pkg_adapters not in candidate_dirs:
+            candidate_dirs.append(pkg_adapters)
+
+    sources = copy.deepcopy(catalog.load_sources())
+    benchmarks = catalog.load_benchmarks()
+    sources_dirty = False
+    benchmarks_dirty = False
+    registered = 0
+    seen_keys: set[str] = set()
+
+    for root_dir in candidate_dirs:
+        if not root_dir.is_dir():
+            continue
+        for card_path in sorted(root_dir.glob('*_benchmark.json')):
+            stem = card_path.name[: -len('_benchmark.json')]
+            if not stem or stem in seen_keys:
+                continue
+            adapter_path = root_dir / f'{stem}_adapter.py'
+            if not adapter_path.is_file():
+                continue
+            seen_keys.add(stem)
+            try:
+                card = json.loads(card_path.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if not isinstance(card, dict):
+                continue
+
+            bid = str(card.get('benchmark_id') or stem).strip()
+            akey = str(card.get('adapter_key') or stem).strip()
+            sid = str(card.get('source_id') or f'{akey}_leaderboard').strip()
+            if bid and bid not in benchmarks:
+                card.setdefault('benchmark_id', bid)
+                card.setdefault('adapter_key', akey)
+                card.setdefault('source_id', sid)
+                card['needs_sync'] = True
+                catalog.upsert_benchmark(card, commit=False)
+                benchmarks_dirty = True
+                registered += 1
+
+            matched_src = None
+            for src in sources:
+                if not isinstance(src, dict):
+                    continue
+                if str(src.get('adapter_key') or '').strip() == akey or (sid and str(src.get('source_id') or '').strip() == sid):
+                    matched_src = src
+                    break
+
+            if matched_src is None:
+                sm = card.get('source_metadata') if isinstance(card.get('source_metadata'), dict) else {}
+                links = card.get('links') if isinstance(card.get('links'), dict) else {}
+                sd = card.get('source_data') if isinstance(card.get('source_data'), dict) else {}
+                sd_urls = sd.get('url') if isinstance(sd.get('url'), list) else []
+                url = str(links.get('leaderboard_url') or (sd_urls[0] if sd_urls else '') or '').strip()
+                sources.append(
+                    {
+                        'source_id': sid,
+                        'organization': str(sm.get('source_organization_name') or 'unspecified'),
+                        'url': url,
+                        'source_kind': 'leaderboard',
+                        'status': 'active',
+                        'adapter_key': akey,
+                        'benchmark_id': bid,
+                        'last_checked': str(card.get('last_checked') or ''),
+                        'last_content_hash': str(card.get('last_content_hash') or ''),
+                        'last_source_version': str(card.get('last_source_version') or ''),
+                        'needs_sync': True,
+                        'known_eval_urls': [url] if url else [],
+                        'notes': f'Auto-registered from {card_path.name}',
+                    }
+                )
+                sources_dirty = True
+                registered += 1
+            elif str(matched_src.get('status') or '').strip() == 'pending_review':
+                matched_src['status'] = 'active'
+                matched_src['needs_sync'] = True
+                sources_dirty = True
+                registered += 1
+
+    if benchmarks_dirty:
+        catalog.save_all()
+    if sources_dirty:
+        catalog.save_sources(sources)
+    return registered
+
+
 def sync_sources(
     config: LeagentConfig | None = None,
     *,
@@ -326,6 +432,7 @@ def sync_sources(
     eff_store = store or StateStore(cfg, require_auth=not cfg.dry_run)
     eff_store.init_repo_layout()
     eff_catalog = catalog or CatalogStore(eff_store)
+    register_local_adapters(eff_catalog, local_adapters_dir=local_adapters_dir)
     eff_datastore = datastore or DatastoreSync(cfg)
     overlay = RegistryOverlay(eff_store)
     resolver = ModelResolver(eff_catalog)

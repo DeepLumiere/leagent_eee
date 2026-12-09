@@ -124,7 +124,7 @@ DEFAULT_SEED_FILES: dict[str, str] = {
                 {
                     'source_id': 'allenai_evals',
                     'organization': 'AllenAI',
-                    'url': 'https://allenai.org/benchmarks',
+                    'url': 'https://huggingface.co/allenai',
                     'source_kind': 'org_index',
                     'status': 'active',
                     'adapter_key': None,
