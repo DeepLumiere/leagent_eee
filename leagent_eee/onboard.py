@@ -143,11 +143,9 @@ def _build_benchmark_card_from_record(
     sm['additional_details'] = _stringify_details(sm.get('additional_details'))
 
     el = copy.deepcopy(rec.get('eval_library')) if isinstance(rec.get('eval_library'), dict) else {}
-    el_name = str(el.get('name') or 'leagent_eee').strip()
-    if not el_name or el_name.lower() == 'unknown':
-        el_name = 'leagent_eee'
+    el_name = str(el.get('name') or 'unknown').strip() or 'unknown'
     el['name'] = el_name
-    el['version'] = str(el.get('version') or '0.1.0').strip() or '0.1.0'
+    el['version'] = str(el.get('version') or 'unknown').strip() or 'unknown'
     if 'additional_details' in el:
         el['additional_details'] = _stringify_details(el.get('additional_details'))
 
@@ -404,7 +402,7 @@ def onboard_paper(
                 'score': sc.get('score'),
                 'metric_id': metric_id,
                 'metric_name': metric_name,
-                'harness': str(el.get('name') or 'leagent_eee'),
+                'harness': str(el.get('name') or 'unknown'),
                 'evaluation_timestamp': rec.get('evaluation_timestamp'),
                 'retrieved_timestamp': rec.get('retrieved_timestamp'),
                 'generation_config': er.get('generation_config'),

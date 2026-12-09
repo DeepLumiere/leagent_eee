@@ -24,7 +24,7 @@ RECORD_TEMPLATE: dict[str, Any] = {
             'source_url': '<source_url>',
         },
     },
-    'eval_library': {'name': 'leagent_eee', 'version': '0.1.0'},
+    'eval_library': {'name': 'unknown', 'version': 'unknown'},
     'model_info': {
         'name': '<model_name>',
         'id': '<developer/model>',

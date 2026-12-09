@@ -226,8 +226,8 @@ def _expand_compact_extraction(
                 },
             },
             'eval_library': {
-                'name': harness or 'leagent_eee',
-                'version': '0.1.0',
+                'name': harness or 'unknown',
+                'version': 'unknown',
             },
             'model_info': {
                 'name': model_name,

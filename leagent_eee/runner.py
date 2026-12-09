@@ -447,7 +447,7 @@ def _resolve_or_quarantine_full_record(
             'score': sc.get('score'),
             'metric_id': str(mc.get('metric_id') or mc.get('metric_name') or 'score'),
             'metric_name': str(mc.get('metric_name') or mc.get('metric_id') or 'Score'),
-            'harness': str(el.get('name') or 'leagent_eee'),
+            'harness': str(el.get('name') or 'unknown'),
             'retrieved_timestamp': raw_item.get('retrieved_timestamp'),
             'source_metadata_overrides': sm,
         }

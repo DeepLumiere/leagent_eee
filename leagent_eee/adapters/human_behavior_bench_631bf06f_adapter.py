@@ -134,8 +134,8 @@ def main():
                 }
             },
             "eval_library": {
-                "name": "leagent_eee",
-                "version": "0.1.0"
+                "name": "unknown",
+                "version": "unknown"
             },
             "model_info": {
                 "name": model_name,

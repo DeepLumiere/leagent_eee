@@ -380,7 +380,7 @@ def tables_to_eee_records(
                 'evaluation_id': f'{eval_results[0]["evaluation_name"]}/{model_id}/{ts}',
                 'retrieved_timestamp': ts,
                 'source_metadata': source_meta,
-                'eval_library': {'name': 'leagent_eee', 'version': '0.1.0'},
+                'eval_library': {'name': 'unknown', 'version': 'unknown'},
                 'model_info': {
                     'name': model_name,
                     'id': model_id,
@@ -537,8 +537,8 @@ def normalize_extracted_record(
     if not isinstance(el, dict):
         el = {}
         rec['eval_library'] = el
-    el['name'] = str(el.get('name') or 'leagent_eee').strip() or 'leagent_eee'
-    el['version'] = str(el.get('version') or '0.1.0').strip() or '0.1.0'
+    el['name'] = str(el.get('name') or 'unknown').strip() or 'unknown'
+    el['version'] = str(el.get('version') or 'unknown').strip() or 'unknown'
     if 'additional_details' in el:
         el['additional_details'] = _stringify_details(el.get('additional_details'))
 
@@ -1324,15 +1324,9 @@ def hydrate_thin_score(
     elif isinstance(bench_card.get('eval_library'), dict):
         eval_library = copy.deepcopy(bench_card['eval_library'])
     else:
-        default_harness = catalog.get_harness('leagent_eee')
-        if default_harness and isinstance(default_harness.get('eval_library'), dict):
-            eval_library = copy.deepcopy(default_harness['eval_library'])
-        else:
-            eval_library = {'name': 'leagent_eee', 'version': '0.1.0'}
+        eval_library = {'name': 'unknown', 'version': 'unknown'}
 
-    lib_name = str(eval_library.get('name') or 'leagent_eee').strip()
-    if not lib_name or lib_name.lower() == 'unknown':
-        lib_name = 'leagent_eee'
+    lib_name = str(eval_library.get('name') or 'unknown').strip() or 'unknown'
     eval_library['name'] = lib_name
     eval_library['version'] = str(eval_library.get('version') or 'unknown').strip() or 'unknown'
     if 'additional_details' in eval_library:
