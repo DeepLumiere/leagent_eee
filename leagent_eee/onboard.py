@@ -978,6 +978,9 @@ def onboard_discovered_queue(
     catalog_items = [
         item for item in (discovered_doc.get('catalog') or []) if isinstance(item, dict)
     ]
+    papers_items = [
+        item for item in (discovered_doc.get('papers') or []) if isinstance(item, dict)
+    ]
 
     reviewed_doc = eff_store.read_json(
         'discover/reviewed.json',
@@ -996,11 +999,14 @@ def onboard_discovered_queue(
                 reviewed_urls.add(canonicalize_url(cu) if '://' in cu else cu)
 
     eligible: list[dict[str, Any]] = []
-    for item in catalog_items:
+    seen_eligible_ids: set[str] = set()
+    for item in [*papers_items, *catalog_items]:
         cid = str(item.get('candidate_id') or '').strip()
         url = str(item.get('url') or '').strip()
         canon_url = canonicalize_url(url) if '://' in url else url
         if not url:
+            continue
+        if cid and cid in seen_eligible_ids:
             continue
         if (cid and cid in reviewed_map) or (canon_url and canon_url in reviewed_urls):
             continue
@@ -1012,6 +1018,8 @@ def onboard_discovered_queue(
             continue
         if norm_kind == 'all' and not (is_paper or is_lb):
             continue
+        if cid:
+            seen_eligible_ids.add(cid)
         eligible.append(item)
 
     eligible.sort(
@@ -1178,21 +1186,24 @@ def onboard_discovered_queue(
             processed_urls.add(canon_url)
 
     if processed_ids or processed_urls:
-        remaining = [
-            item
-            for item in catalog_items
-            if str(item.get('candidate_id') or '').strip() not in processed_ids
-            and (canonicalize_url(str(item.get('url') or '').strip()) if '://' in str(item.get('url') or '') else str(item.get('url') or '').strip()) not in processed_urls
-        ]
-        discovered_doc['catalog'] = remaining
+        def _keep(item: dict[str, Any]) -> bool:
+            cid_i = str(item.get('candidate_id') or '').strip()
+            u_i = str(item.get('url') or '').strip()
+            cu_i = canonicalize_url(u_i) if '://' in u_i else u_i
+            return cid_i not in processed_ids and cu_i not in processed_urls
+
+        remaining_catalog = [item for item in catalog_items if _keep(item)]
+        remaining_papers = [item for item in papers_items if _keep(item)]
+        discovered_doc['catalog'] = remaining_catalog
+        discovered_doc['papers'] = remaining_papers
         discovered_doc['updated_at'] = _now_iso()
         eff_store.write_json(
             'discover/discovered.json',
             discovered_doc,
             commit_message=f'Processed {report.processed} discovered candidate(s) via onboard-queue',
         )
-        report.remaining_catalog = len(remaining)
+        report.remaining_catalog = len(remaining_catalog) + len(remaining_papers)
     else:
-        report.remaining_catalog = len(catalog_items)
+        report.remaining_catalog = len(catalog_items) + len(papers_items)
 
     return report

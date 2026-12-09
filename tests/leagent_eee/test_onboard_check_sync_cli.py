@@ -953,7 +953,16 @@ def test_onboard_discovered_queue_respects_limit_reviewed_and_cli(
                 },
             ],
             'watch': [],
-            'papers': [],
+            'papers': [
+                {
+                    'candidate_id': 'c_paper_bucket',
+                    'kind': 'paper',
+                    'url': 'https://arxiv.org/abs/2601.00004',
+                    'arxiv_id': '2601.00004',
+                    'title': 'Paper Bucket Entry',
+                    'score': 0.80,
+                }
+            ],
         },
     )
     store.write_json(
@@ -987,13 +996,13 @@ def test_onboard_discovered_queue_respects_limit_reviewed_and_cli(
     with patch('leagent_eee.onboard.onboard_paper', side_effect=_fake_onboard_paper):
         rep = onboard_discovered_queue(cfg, limit=1, kind='paper', publish=False, store=store)
 
-    assert rep.total_eligible == 2
+    assert rep.total_eligible == 3
     assert rep.processed == 1
     assert rep.succeeded == 1
     assert rep.published_count == 2
     assert rep.quarantined_count == 1
     assert called == ['https://huggingface.co/papers/2601.00002']
-    assert rep.remaining_catalog == 3
+    assert rep.remaining_catalog == 4
 
     # Also verify CLI subcommand wiring
     with patch('leagent_eee.__main__.onboard_discovered_queue') as mock_oq:
