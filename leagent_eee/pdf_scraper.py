@@ -185,7 +185,11 @@ def _expand_compact_extraction(
                 'metric_kind': str(mc_src.get('metric_kind') or 'accuracy'),
                 'metric_unit': str(mc_src.get('metric_unit') or ('percent' if num_val > 1.0 else 'proportion')),
                 'lower_is_better': bool(mc_src.get('lower_is_better', False)),
-                'score_type': str(mc_src.get('score_type') or 'continuous'),
+                'score_type': (
+                    str(mc_src.get('score_type')).strip().lower()
+                    if str(mc_src.get('score_type') or '').strip().lower() in {'binary', 'continuous', 'levels'}
+                    else 'continuous'
+                ),
                 'min_score': mc_src.get('min_score', 0.0),
                 'max_score': mc_src.get('max_score', 100.0 if num_val > 1.0 else 1.0),
             }

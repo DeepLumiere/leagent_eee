@@ -124,6 +124,15 @@ def _slug_component(raw: str, fallback: str = 'leagent_eee') -> str:
     return sanitized
 
 
+def _normalize_score_type(raw: Any) -> str:
+    val = str(raw or '').strip().lower()
+    if val in {'binary', 'bool', 'boolean'}:
+        return 'binary'
+    if val in {'levels', 'level', 'ordinal', 'categorical', 'discrete'}:
+        return 'levels'
+    return 'continuous'
+
+
 def _parse_finite_score(val: Any) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
@@ -606,7 +615,7 @@ def normalize_extracted_record(
                 er['metric_config'] = mc
             if not isinstance(mc.get('lower_is_better'), bool):
                 mc['lower_is_better'] = False
-            mc.setdefault('score_type', 'continuous')
+            mc['score_type'] = _normalize_score_type(mc.get('score_type'))
             if mc.get('score_type') == 'continuous':
                 s_for_bounds = parsed_score if parsed_score is not None else 0.0
                 lo, hi = _score_bounds(s_for_bounds)
