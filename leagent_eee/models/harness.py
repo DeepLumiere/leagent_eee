@@ -30,8 +30,8 @@ RECORD_TEMPLATE: dict[str, Any] = {
         'id': '<developer/model>',
         'developer': '<developer>',
         'additional_details': {
-            'deployment_type': 'unknown',
-            'model_availability': 'unknown',
+            'deployment_type': '<self_deployed|externally_managed|unknown>',
+            'model_availability': '<open_weights|closed_weights|unknown>',
         },
     },
     'evaluation_results': [

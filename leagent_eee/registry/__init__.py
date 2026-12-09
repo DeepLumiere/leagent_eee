@@ -1,5 +1,6 @@
-"""Semantic registry overlay and submitter pseudonymization."""
+"""Semantic registry overlay, catalog store, and submitter pseudonymization."""
 
+from leagent_eee.registry.catalog_store import CatalogStore
 from leagent_eee.registry.overlay import (
     OrganizationEntry,
     RegistryOverlay,
@@ -8,6 +9,7 @@ from leagent_eee.registry.overlay import (
 )
 
 __all__ = [
+    'CatalogStore',
     'OrganizationEntry',
     'RegistryOverlay',
     'SemanticValidationResult',

@@ -1,0 +1,69 @@
+name: Check Benchmark Updates
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      rematch:
+        description: 'Rematch quarantined scores against updated registries'
+        required: false
+        default: true
+        type: boolean
+      emit_source_version:
+        description: 'Probe adapter --emit-source-version where supported'
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: 'Run without pushing state or datastore changes'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leagent-check-updates
+  cancel-in-progress: false
+
+jobs:
+  check-updates:
+    name: Check live sources and rematch quarantine
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6.0.3
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub pypdf rich beautifulsoup4
+
+      - name: Run update checks
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          LEAGENT_STATE_REPO: deeplumiere/leagent_eee
+          EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
+          REMATCH: ${{ inputs.rematch }}
+          EMIT_SOURCE_VERSION: ${{ inputs.emit_source_version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(check-updates --json)
+          if [ "${REMATCH:-true}" = "true" ]; then
+            args+=(--rematch)
+          fi
+          if [ "${EMIT_SOURCE_VERSION:-true}" = "true" ]; then
+            args+=(--emit-source-version)
+          fi
+          if [ "${DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python -m leagent_eee "${args[@]}"

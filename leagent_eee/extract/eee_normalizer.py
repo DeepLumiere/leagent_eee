@@ -3,36 +3,117 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 import re
 import time
 import uuid
-from typing import Any
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from every_eval_ever.eval_types import EvaluationLog
 from every_eval_ever.helpers.eval_card_registry import Registry
 from every_eval_ever.helpers.io import (
     datastore_repo_file_path,
     sanitize_filename,
 )
 from every_eval_ever.schema import get_schema_version
+from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.extract.sheet_walker import ExtractedTable
+from leagent_eee.registry.overlay import RegistryOverlay
+from leagent_eee.state.hf_sync import DatastoreSync, StateStore
+
+if TYPE_CHECKING:
+    from leagent_eee.registry.catalog_store import CatalogStore
 
 _KNOWN_DEV_PREFIXES: tuple[tuple[str, str], ...] = (
+    ('gpt-oss', 'openai'),
     ('gpt-', 'openai'),
     ('o1-', 'openai'),
+    ('o1', 'openai'),
     ('o3-', 'openai'),
+    ('o3', 'openai'),
     ('o4-', 'openai'),
+    ('o4', 'openai'),
     ('chatgpt', 'openai'),
     ('claude', 'anthropic'),
+    ('sonnet', 'anthropic'),
+    ('opus', 'anthropic'),
+    ('haiku', 'anthropic'),
     ('gemini', 'google'),
     ('gemma', 'google'),
+    ('grok', 'xai'),
     ('llama', 'meta-llama'),
     ('qwen', 'Qwen'),
     ('mistral', 'mistralai'),
     ('mixtral', 'mistralai'),
     ('deepseek', 'deepseek-ai'),
+    ('phi-', 'microsoft'),
+    ('nova', 'amazon'),
+    ('command', 'cohere'),
 )
+
+_CLOSED_MODEL_HINTS: tuple[str, ...] = (
+    'claude',
+    'sonnet',
+    'opus',
+    'haiku',
+    'gpt-4',
+    'gpt-5',
+    'gpt-3.5',
+    'chatgpt',
+    'o1',
+    'o3',
+    'o4',
+    'gemini',
+    'grok',
+    'nova-',
+    'nova ',
+    'command-',
+    'command ',
+)
+_CLOSED_DEV_HINTS: frozenset[str] = frozenset({'anthropic', 'openai', 'xai'})
+_OPEN_MODEL_HINTS: tuple[str, ...] = (
+    'gpt-oss',
+    'llama',
+    'qwen',
+    'deepseek',
+    'mistral',
+    'mixtral',
+    'gemma',
+    'phi-',
+    'phi3',
+    'phi4',
+    'yi-',
+    'falcon',
+    'olmo',
+    'nemotron',
+    'starcoder',
+    'codellama',
+    'qwq',
+)
+
+
+def infer_model_deployment_and_availability(
+    model_name: str,
+    model_id: str | None = None,
+    developer: str | None = None,
+) -> tuple[str, str]:
+    """Infer ``(deployment_type, model_availability)`` using EEE schema enums."""
+    combined = f'{model_name} {model_id or ""}'.strip().lower()
+    dev = (developer or '').strip().lower()
+
+    if any(hint in combined for hint in _OPEN_MODEL_HINTS):
+        return 'self_deployed', 'open_weights'
+
+    if any(hint in combined for hint in _CLOSED_MODEL_HINTS) or dev in _CLOSED_DEV_HINTS:
+        return 'externally_managed', 'closed_weights'
+
+    return 'unknown', 'unknown'
 
 
 def _slug_component(raw: str, fallback: str = 'leagent_eee') -> str:
@@ -291,6 +372,9 @@ def tables_to_eee_records(
             if submitter_uid:
                 source_meta['additional_details']['submitter_id'] = str(submitter_uid)
 
+            inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+                model_name, model_id, developer
+            )
             rec: dict[str, Any] = {
                 'schema_version': ver,
                 'evaluation_id': f'{eval_results[0]["evaluation_name"]}/{model_id}/{ts}',
@@ -302,8 +386,8 @@ def tables_to_eee_records(
                     'id': model_id,
                     'developer': developer,
                     'additional_details': {
-                        'deployment_type': 'unknown',
-                        'model_availability': 'unknown',
+                        'deployment_type': inferred_deploy,
+                        'model_availability': inferred_avail,
                     },
                 },
                 'evaluation_results': eval_results,
@@ -472,10 +556,13 @@ def normalize_extracted_record(
         mi['id'] = m_id
         mi['developer'] = m_dev
         details = _stringify_details(mi.get('additional_details'))
-        if details.get('deployment_type') not in _VALID_DEPLOY_TYPES:
-            details['deployment_type'] = 'unknown'
-        if details.get('model_availability') not in _VALID_AVAIL_TYPES:
-            details['model_availability'] = 'unknown'
+        inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+            m_name, m_id, m_dev
+        )
+        if details.get('deployment_type') not in _VALID_DEPLOY_TYPES or details.get('deployment_type') == 'unknown':
+            details['deployment_type'] = inferred_deploy
+        if details.get('model_availability') not in _VALID_AVAIL_TYPES or details.get('model_availability') == 'unknown':
+            details['model_availability'] = inferred_avail
         mi['additional_details'] = details
 
     # evaluation_results compliance
@@ -554,11 +641,23 @@ def canonicalize_with_entity_registry(
     reg = registry or Registry(enabled=True, live=live)
 
     if isinstance(rec.get('model_info'), dict):
-        dev = rec['model_info'].get('developer')
+        mi = rec['model_info']
+        dev = mi.get('developer')
         if isinstance(dev, str) and dev.strip():
             org_res = reg.org(dev)
             if org_res.canonical_id:
-                rec['model_info']['developer'] = org_res.canonical_id
+                mi['developer'] = org_res.canonical_id
+        details = _stringify_details(mi.get('additional_details'))
+        inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+            str(mi.get('name') or ''),
+            str(mi.get('id') or ''),
+            str(mi.get('developer') or ''),
+        )
+        if details.get('deployment_type') not in _VALID_DEPLOY_TYPES or details.get('deployment_type') == 'unknown':
+            details['deployment_type'] = inferred_deploy
+        if details.get('model_availability') not in _VALID_AVAIL_TYPES or details.get('model_availability') == 'unknown':
+            details['model_availability'] = inferred_avail
+        mi['additional_details'] = details
 
     if isinstance(rec.get('eval_library'), dict):
         lib_name = rec['eval_library'].get('name')
@@ -644,4 +743,859 @@ def structured_json_to_eee_records(
         item_meta=item_meta,
         retrieved_timestamp=retrieved_timestamp,
         schema_version=schema_version,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Normalized Registry Resolution, Hydration & Quarantine Rematch (Step 1)
+# ---------------------------------------------------------------------------
+
+_QUARANTINE_PATH = 'scores/quarantine.jsonl'
+
+
+def _norm_model_token(value: str) -> str:
+    return re.sub(r'[^a-z0-9]+', '', value.strip().lower())
+
+
+def _sanitize_json_value(val: Any) -> Any:
+    if isinstance(val, float) and not math.isfinite(val):
+        return str(val)
+    if isinstance(val, dict):
+        return {k: _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_json_value(v) for v in val]
+    return val
+
+
+def _assert_no_nonfinite_floats(val: Any, path: str) -> None:
+    if isinstance(val, float) and not math.isfinite(val):
+        raise ValueError(f'{path} must not contain non-finite float {val!r}')
+    if isinstance(val, dict):
+        for k, v in val.items():
+            _assert_no_nonfinite_floats(v, f'{path}.{k}')
+    elif isinstance(val, (list, tuple)):
+        for i, v in enumerate(val):
+            _assert_no_nonfinite_floats(v, f'{path}[{i}]')
+
+
+def _compute_quarantine_id(thin_score: dict[str, Any], source_url: str = '') -> str:
+    from leagent_eee.registry.catalog_store import _canonicalize_url
+
+    bench_key = str(
+        thin_score.get('benchmark_id') or thin_score.get('evaluation_name') or ''
+    ).strip()
+    model_key = str(
+        thin_score.get('model_raw')
+        or thin_score.get('model_name')
+        or thin_score.get('model_id')
+        or ''
+    ).strip()
+    metric_key = str(
+        thin_score.get('metric_id') or thin_score.get('metric_name') or 'score'
+    ).strip()
+    raw_score = thin_score.get('score')
+    if raw_score is None:
+        score_key = ''
+    elif isinstance(raw_score, bool):
+        score_key = str(raw_score)
+    elif isinstance(raw_score, (int, float)):
+        num = float(raw_score)
+        score_key = f'{num:.12g}' if math.isfinite(num) else str(num).lower()
+    elif isinstance(raw_score, str):
+        stripped_score = raw_score.strip()
+        try:
+            num = float(stripped_score)
+            score_key = f'{num:.12g}' if math.isfinite(num) else str(num).lower()
+        except ValueError:
+            score_key = stripped_score
+    else:
+        score_key = str(raw_score)
+    raw_url = str(source_url or thin_score.get('source_url') or '').strip()
+    url_key = _canonicalize_url(raw_url) if raw_url else ''
+    payload = json.dumps(
+        [bench_key, model_key, metric_key, score_key, url_key],
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]
+    return f'q_{digest}'
+
+
+@dataclass(frozen=True)
+class ModelResolution:
+    """Outcome of resolving a raw model string against ``registry/models.json``."""
+
+    resolved: bool
+    model_id: str | None
+    model_card: dict[str, Any] | None
+    strategy: str
+    setting_alias: str | None = None
+    generation_overrides: dict[str, Any] = field(default_factory=dict)
+
+
+class ModelResolver:
+    """Resolves model names/IDs/aliases/settingAliases against :class:`CatalogStore`."""
+
+    def __init__(self, catalog: CatalogStore) -> None:
+        self.catalog = catalog
+
+    def _dev_matches(self, card: dict[str, Any], dev_canon: str | None) -> bool:
+        if not dev_canon:
+            return True
+        card_dev = str(card.get('developer') or '').strip()
+        if not card_dev:
+            return False
+        resolved_card_dev = self.catalog.resolve_organization(card_dev) or card_dev
+        return (
+            card_dev.lower() == dev_canon.lower()
+            or resolved_card_dev.lower() == dev_canon.lower()
+        )
+
+    def resolve(
+        self,
+        model_raw: str,
+        developer_raw: str | None = None,
+    ) -> ModelResolution:
+        if not isinstance(model_raw, str) or not model_raw.strip():
+            return ModelResolution(
+                resolved=False,
+                model_id=None,
+                model_card=None,
+                strategy='unresolved',
+            )
+
+        raw = model_raw.strip()
+        raw_lower = raw.lower()
+        raw_norm = _norm_model_token(raw)
+        models = self.catalog.load_models()
+
+        dev_clean = (
+            developer_raw.strip()
+            if isinstance(developer_raw, str) and developer_raw.strip()
+            else None
+        )
+        if dev_clean and dev_clean.lower() == 'unknown':
+            dev_clean = None
+        dev_canon = (
+            self.catalog.resolve_organization(dev_clean) or dev_clean
+            if dev_clean
+            else None
+        )
+
+        # 1. Exact id match
+        if raw in models:
+            card = models[raw]
+            return ModelResolution(
+                resolved=True,
+                model_id=str(card.get('id') or raw),
+                model_card=card,
+                strategy='exact_id',
+            )
+        for mid, card in models.items():
+            if str(card.get('id') or mid) == raw:
+                return ModelResolution(
+                    resolved=True,
+                    model_id=str(card.get('id') or mid),
+                    model_card=card,
+                    strategy='exact_id',
+                )
+
+        # 2. Case-insensitive / punctuation-normalized id or name match
+        for mid, card in models.items():
+            cid = str(card.get('id') or mid)
+            if cid.lower() == raw_lower:
+                return ModelResolution(
+                    resolved=True,
+                    model_id=cid,
+                    model_card=card,
+                    strategy='normalized_id',
+                )
+
+        if dev_clean and '/' not in raw:
+            dev_candidates = {f'{dev_clean}/{raw}'.lower()}
+            if dev_canon:
+                dev_candidates.add(f'{dev_canon}/{raw}'.lower())
+            for mid, card in models.items():
+                cid = str(card.get('id') or mid)
+                if cid.lower() in dev_candidates:
+                    return ModelResolution(
+                        resolved=True,
+                        model_id=cid,
+                        model_card=card,
+                        strategy='normalized_id',
+                    )
+
+        if raw_norm:
+            for mid, card in models.items():
+                cid = str(card.get('id') or mid)
+                if _norm_model_token(cid) == raw_norm:
+                    return ModelResolution(
+                        resolved=True,
+                        model_id=cid,
+                        model_card=card,
+                        strategy='normalized_id',
+                    )
+            if dev_clean and '/' not in raw:
+                dev_norms = {_norm_model_token(f'{dev_clean}/{raw}')}
+                if dev_canon:
+                    dev_norms.add(_norm_model_token(f'{dev_canon}/{raw}'))
+                for mid, card in models.items():
+                    cid = str(card.get('id') or mid)
+                    if _norm_model_token(cid) in dev_norms:
+                        return ModelResolution(
+                            resolved=True,
+                            model_id=cid,
+                            model_card=card,
+                            strategy='normalized_id',
+                        )
+
+        ci_name_matches = [
+            (mid, card)
+            for mid, card in models.items()
+            if str(card.get('name') or '').strip().lower() == raw_lower
+        ]
+        if ci_name_matches:
+            chosen_mid, chosen_card = next(
+                ((mid, c) for mid, c in ci_name_matches if self._dev_matches(c, dev_canon)),
+                ci_name_matches[0],
+            )
+            return ModelResolution(
+                resolved=True,
+                model_id=str(chosen_card.get('id') or chosen_mid),
+                model_card=chosen_card,
+                strategy='normalized_id',
+            )
+
+        if raw_norm:
+            norm_name_matches = [
+                (mid, card)
+                for mid, card in models.items()
+                if _norm_model_token(str(card.get('name') or '')) == raw_norm
+            ]
+            if norm_name_matches:
+                chosen_mid, chosen_card = next(
+                    ((mid, c) for mid, c in norm_name_matches if self._dev_matches(c, dev_canon)),
+                    norm_name_matches[0],
+                )
+                return ModelResolution(
+                    resolved=True,
+                    model_id=str(chosen_card.get('id') or chosen_mid),
+                    model_card=chosen_card,
+                    strategy='normalized_id',
+                )
+
+        # 3. Exact or case-insensitive match in card["aliases"]
+        exact_alias_matches = [
+            (mid, card)
+            for mid, card in models.items()
+            if any(isinstance(a, str) and a.strip() == raw for a in (card.get('aliases') or []))
+        ]
+        if exact_alias_matches:
+            chosen_mid, chosen_card = next(
+                ((mid, c) for mid, c in exact_alias_matches if self._dev_matches(c, dev_canon)),
+                exact_alias_matches[0],
+            )
+            return ModelResolution(
+                resolved=True,
+                model_id=str(chosen_card.get('id') or chosen_mid),
+                model_card=chosen_card,
+                strategy='alias',
+            )
+
+        ci_alias_matches = [
+            (mid, card)
+            for mid, card in models.items()
+            if any(
+                isinstance(a, str) and a.strip().lower() == raw_lower
+                for a in (card.get('aliases') or [])
+            )
+        ]
+        if ci_alias_matches:
+            chosen_mid, chosen_card = next(
+                ((mid, c) for mid, c in ci_alias_matches if self._dev_matches(c, dev_canon)),
+                ci_alias_matches[0],
+            )
+            return ModelResolution(
+                resolved=True,
+                model_id=str(chosen_card.get('id') or chosen_mid),
+                model_card=chosen_card,
+                strategy='alias',
+            )
+
+        # 4. Exact or case-insensitive match in card["settingAliases"]
+        for exact_pass in (True, False):
+            sa_matches: list[tuple[str, dict[str, Any], str, dict[str, Any]]] = []
+            for mid, card in models.items():
+                for sa in card.get('settingAliases') or []:
+                    if isinstance(sa, str):
+                        sa_str = sa.strip()
+                        matched = sa_str == raw if exact_pass else sa_str.lower() == raw_lower
+                        if matched:
+                            sa_matches.append((mid, card, sa_str, {}))
+                    elif isinstance(sa, dict):
+                        sa_str = str(sa.get('alias') or '').strip()
+                        if not sa_str:
+                            continue
+                        matched = sa_str == raw if exact_pass else sa_str.lower() == raw_lower
+                        if matched:
+                            gen_ov = sa.get('generation_config')
+                            sa_matches.append(
+                                (
+                                    mid,
+                                    card,
+                                    sa_str,
+                                    copy.deepcopy(gen_ov) if isinstance(gen_ov, dict) else {},
+                                )
+                            )
+            if sa_matches:
+                chosen_mid, chosen_card, chosen_sa, chosen_ov = next(
+                    (item for item in sa_matches if self._dev_matches(item[1], dev_canon)),
+                    sa_matches[0],
+                )
+                return ModelResolution(
+                    resolved=True,
+                    model_id=str(chosen_card.get('id') or chosen_mid),
+                    model_card=chosen_card,
+                    strategy='setting_alias',
+                    setting_alias=chosen_sa,
+                    generation_overrides=chosen_ov,
+                )
+
+        # 5. Never silently fabricate missing model cards
+        return ModelResolution(
+            resolved=False,
+            model_id=None,
+            model_card=None,
+            strategy='unresolved',
+        )
+
+
+@dataclass(frozen=True)
+class HydrationResult:
+    """Result of hydrating a thin score against registry cards."""
+
+    hydrated: bool
+    record: dict[str, Any] | None
+    quarantine_entry: dict[str, Any] | None
+    reason: str | None = None
+
+
+def _build_quarantine_entry(
+    thin_score: dict[str, Any],
+    *,
+    reason: str,
+    source_url: str,
+    adapter_key: str | None,
+) -> dict[str, Any]:
+    return {
+        'quarantine_id': _compute_quarantine_id(thin_score, source_url),
+        'reason': reason,
+        'status': 'quarantined',
+        'quarantined_at': datetime.now(timezone.utc).isoformat(),
+        'resolved_at': None,
+        'source_url': source_url,
+        'adapter_key': adapter_key,
+        'thin_score': _sanitize_json_value(copy.deepcopy(thin_score)),
+    }
+
+
+def _merge_generation_configs(
+    base: dict[str, Any],
+    override: dict[str, Any],
+    setting_alias: str | None,
+) -> dict[str, Any] | None:
+    merged: dict[str, Any] = {}
+    for src in (base, override):
+        if not isinstance(src, dict):
+            continue
+        if isinstance(src.get('generation_args'), dict):
+            args = merged.setdefault('generation_args', {})
+            for k, v in src['generation_args'].items():
+                if v is not None:
+                    args[k] = copy.deepcopy(v)
+        if isinstance(src.get('additional_details'), dict):
+            details = merged.setdefault('additional_details', {})
+            for k, v in src['additional_details'].items():
+                if v is not None:
+                    details[str(k)] = str(v)
+
+    if setting_alias:
+        details = merged.setdefault('additional_details', {})
+        details['setting_alias'] = setting_alias
+
+    return merged if merged else None
+
+
+def _resolve_metric_config(
+    bench_card: dict[str, Any],
+    thin_score: dict[str, Any],
+    score_val: float,
+    catalog: CatalogStore,
+) -> dict[str, Any]:
+    m_id_hint = str(thin_score.get('metric_id') or '').strip()
+    m_name_hint = str(thin_score.get('metric_name') or '').strip()
+
+    chosen: dict[str, Any] | None = None
+    metrics_map = bench_card.get('metrics')
+    if isinstance(metrics_map, dict):
+        for candidate_key in (m_id_hint, m_id_hint.lower(), m_name_hint, m_name_hint.lower()):
+            if candidate_key and isinstance(metrics_map.get(candidate_key), dict):
+                chosen = copy.deepcopy(metrics_map[candidate_key])
+                break
+        if chosen is None:
+            for m_entry in metrics_map.values():
+                if not isinstance(m_entry, dict):
+                    continue
+                eid = str(m_entry.get('metric_id') or '').strip().lower()
+                ename = str(m_entry.get('metric_name') or '').strip().lower()
+                if (m_id_hint and eid == m_id_hint.lower()) or (
+                    m_name_hint and ename == m_name_hint.lower()
+                ):
+                    chosen = copy.deepcopy(m_entry)
+                    break
+
+    if chosen is None and isinstance(bench_card.get('metric_config'), dict):
+        chosen = copy.deepcopy(bench_card['metric_config'])
+
+    if chosen is None:
+        chosen = {}
+
+    lookup_key = m_id_hint or m_name_hint or str(chosen.get('metric_id') or chosen.get('metric_name') or '').strip()
+    if lookup_key:
+        reg_res = catalog.eval_registry.metric(lookup_key)
+        if reg_res.resolved and isinstance(reg_res.record, dict):
+            reg_rec = reg_res.record
+            if not chosen.get('metric_id') and reg_res.canonical_id:
+                chosen['metric_id'] = reg_res.canonical_id
+            if not chosen.get('metric_name') and reg_rec.get('display_name'):
+                chosen['metric_name'] = str(reg_rec['display_name'])
+            if 'lower_is_better' not in chosen and 'lower_is_better' in reg_rec:
+                chosen['lower_is_better'] = bool(reg_rec['lower_is_better'])
+            if not chosen.get('score_type') and reg_rec.get('score_type'):
+                chosen['score_type'] = str(reg_rec['score_type'])
+            if chosen.get('min_score') is None and reg_rec.get('min_score') is not None:
+                chosen['min_score'] = reg_rec['min_score']
+            if chosen.get('max_score') is None and reg_rec.get('max_score') is not None:
+                chosen['max_score'] = reg_rec['max_score']
+
+    if m_id_hint and not chosen.get('metric_id'):
+        chosen['metric_id'] = m_id_hint
+    if m_name_hint and not chosen.get('metric_name'):
+        chosen['metric_name'] = m_name_hint
+    if not chosen.get('metric_id') and not chosen.get('metric_name'):
+        chosen['metric_id'] = 'score'
+        chosen['metric_name'] = 'Score'
+
+    if not isinstance(chosen.get('lower_is_better'), bool):
+        chosen['lower_is_better'] = False
+    if not chosen.get('score_type'):
+        chosen['score_type'] = 'continuous'
+
+    if chosen.get('score_type') == 'continuous':
+        lo, hi = _score_bounds(score_val)
+        if chosen.get('min_score') is None:
+            chosen['min_score'] = lo
+        if chosen.get('max_score') is None:
+            chosen['max_score'] = hi
+
+    if 'additional_details' in chosen:
+        chosen['additional_details'] = _stringify_details(chosen.get('additional_details'))
+
+    return chosen
+
+
+def hydrate_thin_score(
+    thin_score: dict[str, Any],
+    *,
+    catalog: CatalogStore,
+    resolver: ModelResolver | None = None,
+    source_url: str = '',
+    adapter_key: str | None = None,
+    schema_version: str | None = None,
+) -> HydrationResult:
+    """Hydrate a thin score row into a validated EEE v0.3.0 record or quarantine entry."""
+    if not isinstance(thin_score, dict):
+        raise ValueError('thin_score must be a dict')
+
+    eff_source_url = source_url or str(thin_score.get('source_url') or '').strip()
+    eff_adapter_key = adapter_key if adapter_key is not None else thin_score.get('adapter_key')
+
+    bench_key = str(thin_score.get('benchmark_id') or '').strip()
+    eval_name_hint = str(thin_score.get('evaluation_name') or '').strip()
+    bench_card = catalog.get_benchmark(bench_key) if bench_key else None
+    if bench_card is None and eval_name_hint:
+        bench_card = catalog.get_benchmark(eval_name_hint)
+    if bench_card is None:
+        return HydrationResult(
+            hydrated=False,
+            record=None,
+            quarantine_entry=_build_quarantine_entry(
+                thin_score,
+                reason='unknown_benchmark',
+                source_url=eff_source_url,
+                adapter_key=eff_adapter_key,
+            ),
+            reason='unknown_benchmark',
+        )
+
+    eff_resolver = resolver or ModelResolver(catalog)
+    model_raw = str(
+        thin_score.get('model_raw')
+        or thin_score.get('model_id')
+        or thin_score.get('model_name')
+        or ''
+    ).strip()
+    developer_raw = thin_score.get('developer_raw')
+    m_res = eff_resolver.resolve(
+        model_raw,
+        str(developer_raw) if developer_raw is not None else None,
+    )
+    if not m_res.resolved or m_res.model_card is None or not m_res.model_id:
+        return HydrationResult(
+            hydrated=False,
+            record=None,
+            quarantine_entry=_build_quarantine_entry(
+                thin_score,
+                reason='unknown_model',
+                source_url=eff_source_url,
+                adapter_key=eff_adapter_key,
+            ),
+            reason='unknown_model',
+        )
+
+    score_val = _parse_finite_score(thin_score.get('score'))
+    if score_val is None:
+        raise ValueError(f'thin_score.score must be a finite number, got {thin_score.get("score")!r}')
+
+    _assert_no_nonfinite_floats(thin_score.get('uncertainty'), 'thin_score.uncertainty')
+    _assert_no_nonfinite_floats(thin_score.get('score_details_extra'), 'thin_score.score_details_extra')
+    _assert_no_nonfinite_floats(thin_score.get('generation_config'), 'thin_score.generation_config')
+    _assert_no_nonfinite_floats(m_res.generation_overrides, 'model.generation_overrides')
+
+    m_card = m_res.model_card
+    model_id = str(m_card['id'])
+    model_name = str(m_card.get('name') or model_id).strip() or model_id
+    raw_dev = str(m_card.get('developer') or '').strip()
+    resolved_dev = catalog.resolve_organization(raw_dev) if raw_dev else None
+    developer = resolved_dev or raw_dev or _infer_developer(model_name, model_id)
+
+    deploy_type = str(m_card.get('deployment_type') or '').strip()
+    avail_type = str(m_card.get('model_availability') or '').strip()
+    inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+        model_name, model_id, developer
+    )
+    if deploy_type not in _VALID_DEPLOY_TYPES:
+        deploy_type = inferred_deploy
+    if avail_type not in _VALID_AVAIL_TYPES:
+        avail_type = inferred_avail
+
+    model_details = _stringify_details(m_card.get('additional_details'))
+    model_details['deployment_type'] = deploy_type
+    model_details['model_availability'] = avail_type
+
+    model_info: dict[str, Any] = {
+        'name': model_name,
+        'id': model_id,
+        'developer': developer,
+        'additional_details': model_details,
+    }
+    if isinstance(m_card.get('inference_platform'), str) and m_card['inference_platform'].strip():
+        model_info['inference_platform'] = m_card['inference_platform'].strip()
+    if isinstance(m_card.get('inference_engine'), dict):
+        ie = {
+            k: str(v)
+            for k, v in m_card['inference_engine'].items()
+            if k in {'name', 'version'} and v is not None
+        }
+        if ie:
+            model_info['inference_engine'] = ie
+
+    # Harness / eval_library
+    harness_raw = str(thin_score.get('harness') or '').strip()
+    harness_card = (
+        catalog.get_harness(harness_raw)
+        if harness_raw and harness_raw.lower() != 'unknown'
+        else None
+    )
+    if harness_card and isinstance(harness_card.get('eval_library'), dict):
+        eval_library = copy.deepcopy(harness_card['eval_library'])
+    elif harness_raw and harness_raw.lower() != 'unknown':
+        eval_library = {'name': harness_raw, 'version': 'unknown'}
+    elif isinstance(bench_card.get('eval_library'), dict):
+        eval_library = copy.deepcopy(bench_card['eval_library'])
+    else:
+        default_harness = catalog.get_harness('leagent_eee')
+        if default_harness and isinstance(default_harness.get('eval_library'), dict):
+            eval_library = copy.deepcopy(default_harness['eval_library'])
+        else:
+            eval_library = {'name': 'leagent_eee', 'version': '0.1.0'}
+
+    lib_name = str(eval_library.get('name') or 'leagent_eee').strip()
+    if not lib_name or lib_name.lower() == 'unknown':
+        lib_name = 'leagent_eee'
+    eval_library['name'] = lib_name
+    eval_library['version'] = str(eval_library.get('version') or 'unknown').strip() or 'unknown'
+    if 'additional_details' in eval_library:
+        eval_library['additional_details'] = _stringify_details(eval_library.get('additional_details'))
+
+    # source_metadata
+    sm = copy.deepcopy(bench_card.get('source_metadata')) if isinstance(bench_card.get('source_metadata'), dict) else {}
+    overrides = thin_score.get('source_metadata_overrides')
+    if isinstance(overrides, dict):
+        base_details = _stringify_details(sm.get('additional_details'))
+        ov_details = _stringify_details(overrides.get('additional_details'))
+        for k, v in overrides.items():
+            if k != 'additional_details' and v is not None:
+                sm[k] = copy.deepcopy(v)
+        sm['additional_details'] = {**base_details, **ov_details}
+
+    if sm.get('source_type') not in _VALID_SOURCE_TYPES:
+        sm['source_type'] = 'documentation'
+    if not str(sm.get('source_organization_name') or '').strip():
+        sm['source_organization_name'] = _org_from_url(eff_source_url)
+    if sm.get('evaluator_relationship') not in _VALID_EVAL_RELS:
+        sm['evaluator_relationship'] = 'third_party'
+    sm['additional_details'] = _stringify_details(sm.get('additional_details'))
+
+    # source_data
+    evaluation_name = str(
+        bench_card.get('evaluation_name') or eval_name_hint or bench_key
+    ).strip()
+    links = bench_card.get('links') if isinstance(bench_card.get('links'), dict) else {}
+    fallback_url = eff_source_url or str(
+        links.get('leaderboard_url') or links.get('paper_url') or ''
+    ).strip()
+    sd = copy.deepcopy(bench_card.get('source_data')) if isinstance(bench_card.get('source_data'), dict) else {}
+    if sd.get('source_type') not in {'url', 'hf_dataset', 'other'}:
+        sd = _build_source_data(evaluation_name, fallback_url)
+    else:
+        sd.setdefault('dataset_name', evaluation_name)
+        if sd.get('source_type') == 'url' and not sd.get('url'):
+            if fallback_url:
+                sd['url'] = [fallback_url]
+            else:
+                sd['source_type'] = 'other'
+                sd.pop('url', None)
+    if 'additional_details' in sd:
+        sd['additional_details'] = _stringify_details(sd.get('additional_details'))
+
+    metric_config = _resolve_metric_config(bench_card, thin_score, score_val, catalog)
+
+    score_details: dict[str, Any] = {'score': score_val}
+    if isinstance(thin_score.get('score_details_extra'), dict) and thin_score['score_details_extra']:
+        extra_str = _stringify_details(thin_score['score_details_extra'])
+        if extra_str:
+            score_details['details'] = extra_str
+    if isinstance(thin_score.get('uncertainty'), dict) and thin_score['uncertainty']:
+        score_details['uncertainty'] = copy.deepcopy(thin_score['uncertainty'])
+
+    thin_gen = thin_score.get('generation_config')
+    gen_cfg = _merge_generation_configs(
+        m_res.generation_overrides,
+        thin_gen if isinstance(thin_gen, dict) else {},
+        m_res.setting_alias,
+    )
+
+    result_entry: dict[str, Any] = {
+        'evaluation_name': evaluation_name,
+        'source_data': sd,
+        'metric_config': metric_config,
+        'score_details': score_details,
+    }
+    if gen_cfg is not None:
+        result_entry['generation_config'] = gen_cfg
+
+    ver = schema_version or get_schema_version()
+    raw_ts = str(thin_score.get('retrieved_timestamp') or '').strip()
+    retrieved_ts = raw_ts if raw_ts.isdigit() else str(int(time.time()))
+
+    record: dict[str, Any] = {
+        'schema_version': ver,
+        'evaluation_id': f'{evaluation_name}/{model_id}/{retrieved_ts}',
+        'retrieved_timestamp': retrieved_ts,
+        'source_metadata': sm,
+        'eval_library': eval_library,
+        'model_info': model_info,
+        'evaluation_results': [result_entry],
+    }
+    eval_ts = thin_score.get('evaluation_timestamp')
+    if isinstance(eval_ts, str) and eval_ts.strip():
+        record['evaluation_timestamp'] = eval_ts.strip()
+
+    EvaluationLog.model_validate(record)
+    return HydrationResult(
+        hydrated=True,
+        record=record,
+        quarantine_entry=None,
+        reason=None,
+    )
+
+
+def quarantine_score(store: StateStore, quarantine_entry: dict[str, Any]) -> str:
+    """Append a quarantine row to ``scores/quarantine.jsonl`` deduplicated by ``quarantine_id``."""
+    entry = copy.deepcopy(quarantine_entry)
+    qid = str(entry.get('quarantine_id') or '').strip()
+    if not qid:
+        qid = _compute_quarantine_id(
+            entry.get('thin_score') if isinstance(entry.get('thin_score'), dict) else {},
+            str(entry.get('source_url') or ''),
+        )
+        entry['quarantine_id'] = qid
+
+    existing = store.read_jsonl(_QUARANTINE_PATH, skip_invalid=True)
+    for row in existing:
+        if row.get('quarantine_id') == qid and row.get('status') == 'quarantined':
+            return qid
+
+    entry.setdefault('status', 'quarantined')
+    entry.setdefault('quarantined_at', datetime.now(timezone.utc).isoformat())
+    entry.setdefault('resolved_at', None)
+    store.append_jsonl(
+        _QUARANTINE_PATH,
+        [entry],
+        commit_message=f'Quarantine score {qid}',
+    )
+    return qid
+
+
+@dataclass
+class RematchReport:
+    """Summary of rematching ``scores/quarantine.jsonl`` against updated registry cards."""
+
+    total_checked: int
+    resolved_count: int
+    still_quarantined: int
+    failed_count: int
+    published_count: int
+    valid_files: list[tuple[str, Path]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def rematch_quarantine(
+    store: StateStore,
+    catalog: CatalogStore,
+    datastore: DatastoreSync | None = None,
+    *,
+    publish: bool = False,
+    validate: bool = True,
+) -> RematchReport:
+    """Re-attempt hydration of quarantined scores and publish valid EEE v0.3.0 records."""
+    rows = store.read_jsonl(_QUARANTINE_PATH, skip_invalid=True)
+    if not rows:
+        return RematchReport(
+            total_checked=0,
+            resolved_count=0,
+            still_quarantined=0,
+            failed_count=0,
+            published_count=0,
+        )
+
+    overlay = RegistryOverlay(store)
+    eff_datastore = datastore or DatastoreSync(store.config)
+    resolver = ModelResolver(catalog)
+    updated_rows = copy.deepcopy(rows)
+
+    total_checked = 0
+    still_quarantined = 0
+    failed_count = 0
+    errors: list[str] = []
+    valid_files: list[tuple[str, Path]] = []
+    pending_publish: list[tuple[int, str, Path]] = []
+    failed_indices: list[int] = []
+
+    for idx, row in enumerate(updated_rows):
+        if row.get('status') != 'quarantined':
+            continue
+        total_checked += 1
+        qid = str(row.get('quarantine_id') or f'row_{idx}')
+        thin_score = row.get('thin_score')
+        source_url = str(row.get('source_url') or '')
+        adapter_key = row.get('adapter_key')
+
+        try:
+            res = hydrate_thin_score(
+                thin_score,
+                catalog=catalog,
+                resolver=resolver,
+                source_url=source_url,
+                adapter_key=adapter_key,
+            )
+        except Exception as exc:
+            row['status'] = 'failed'
+            row['error'] = str(exc)
+            failed_count += 1
+            failed_indices.append(idx)
+            errors.append(f'{qid}: {exc}')
+            continue
+
+        if not res.hydrated or res.record is None:
+            still_quarantined += 1
+            if res.reason:
+                row['reason'] = res.reason
+            continue
+
+        repo_path, path_err = stage_path_for_record(res.record)
+        staged_path = eff_datastore.stage_record(repo_path, res.record)
+
+        if validate:
+            vrep = validate_aggregate(
+                staged_path,
+                repo_path=repo_path,
+                available_files={repo_path},
+                run_semantic_checks=True,
+                registry_check=True,
+                registry_overlay=overlay,
+                stage_unknown_registry=False,
+            )
+            if path_err or not vrep.valid:
+                staged_path.unlink(missing_ok=True)
+                err_msg = path_err or '; '.join(
+                    f"{e.get('loc', '')}: {e.get('msg', '')}".strip(': ')
+                    for e in vrep.errors
+                )
+                row['status'] = 'failed'
+                row['error'] = err_msg or 'validation failed'
+                failed_count += 1
+                failed_indices.append(idx)
+                errors.append(f'{qid}: {row["error"]}')
+                continue
+
+        valid_files.append((repo_path, staged_path))
+        pending_publish.append((idx, repo_path, staged_path))
+
+    published_count = 0
+    resolved_indices: list[int] = []
+
+    if pending_publish:
+        files_to_publish = [(rp, lp) for _, rp, lp in pending_publish]
+        if publish and not store.config.dry_run:
+            published_count = eff_datastore.publish_records(
+                files_to_publish,
+                commit_message=f'Rematch {len(files_to_publish)} quarantined score(s)',
+            )
+        resolved_indices = [idx for idx, _, _ in pending_publish]
+
+    resolved_ts = datetime.now(timezone.utc).isoformat()
+    for idx in resolved_indices:
+        updated_rows[idx]['status'] = 'resolved'
+        updated_rows[idx]['resolved_at'] = resolved_ts
+
+    if resolved_indices or failed_indices or updated_rows != rows:
+        store.write_jsonl(
+            _QUARANTINE_PATH,
+            updated_rows,
+            commit_message=(
+                f'Rematch quarantine: {len(resolved_indices)} resolved, '
+                f'{still_quarantined} remaining, {failed_count} failed'
+            ),
+        )
+
+    return RematchReport(
+        total_checked=total_checked,
+        resolved_count=len(resolved_indices),
+        still_quarantined=still_quarantined,
+        failed_count=failed_count,
+        published_count=published_count,
+        valid_files=valid_files,
+        errors=errors,
     )

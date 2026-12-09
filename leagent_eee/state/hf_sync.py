@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +13,8 @@ from typing import Any
 import yaml
 
 from leagent_eee.config import LeagentConfig, assert_repo_allowed
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_WHERE_TO_SEARCH_YAML = """\
 version: 1
@@ -170,6 +175,131 @@ DEFAULT_SEED_FILES: dict[str, str] = {
     )
     + '\n',
     'adapters/manifest.json': json.dumps({'version': 1, 'adapters': {}}, indent=2) + '\n',
+    'registry/benchmarks.json': json.dumps(
+        {'version': 1, 'updated_at': '', 'benchmarks': {}},
+        indent=2,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    + '\n',
+    'registry/models.json': json.dumps(
+        {'version': 1, 'updated_at': '', 'models': {}},
+        indent=2,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    + '\n',
+    'registry/harnesses.json': json.dumps(
+        {
+            'version': 1,
+            'updated_at': '',
+            'harnesses': {
+                'leagent_eee': {
+                    'name': 'leagent_eee',
+                    'version': '0.1.0',
+                    'kind': 'agent',
+                    'aliases': ['leagent-eee'],
+                    'eval_library': {
+                        'name': 'leagent_eee',
+                        'version': '0.1.0',
+                    },
+                }
+            },
+        },
+        indent=2,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    + '\n',
+    'scores/quarantine.jsonl': '',
+    'discover/sources.json': json.dumps(
+        {
+            'version': 1,
+            'sources': [
+                {
+                    'source_id': 'hf_daily_papers',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {},
+                },
+                {
+                    'source_id': 'hf_benchmarks',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'tags': ['benchmark', 'evaluation', 'leaderboard']},
+                },
+                {
+                    'source_id': 'inspect_evals',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'repo': 'UKGovernmentBEIS/inspect_evals'},
+                },
+                {
+                    'source_id': 'lm_evaluation_harness',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'repo': 'EleutherAI/lm-evaluation-harness'},
+                },
+                {
+                    'source_id': 'epoch_ai',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'url': 'https://epoch.ai/data/benchmark_data.zip'},
+                },
+                {
+                    'source_id': 'arxiv',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'categories': ['cs.CL', 'cs.LG', 'cs.AI', 'cs.CV', 'cs.RO']},
+                },
+                {
+                    'source_id': 'rss_newsletters',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'feeds': []},
+                },
+            ],
+        },
+        indent=2,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    + '\n',
+    'discover/discovered.json': json.dumps(
+        {
+            'version': 1,
+            'updated_at': '',
+            'seen': {},
+            'catalog': [],
+            'watch': [],
+            'papers': [],
+        },
+        indent=2,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    + '\n',
+    'discover/reviewed.json': json.dumps(
+        {'version': 1, 'updated_at': '', 'items': {}},
+        indent=2,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    + '\n',
     'runs/space_daily_lock.json': json.dumps({'last_run_date': '', 'runs_today': 0}, indent=2) + '\n',
     'runs/README.md': '# Daily Run Logs\n\nEach `YYYY-MM-DD/` directory stores run summaries and metrics.\n',
     'artifacts/README.md': '# Artifacts & Saved Scripts\n\nStores extracted artifacts and reusable acquisition scripts.\n',
@@ -190,6 +320,7 @@ class StateStore:
 
     config: LeagentConfig
     api: Any | None = None
+    require_auth: bool = False
 
     def __post_init__(self) -> None:
         self.repo_id = assert_repo_allowed(self.config.state_repo_id)
@@ -207,6 +338,8 @@ class StateStore:
 
         token = self.config.hf_token or get_token()
         if not token:
+            if not self.require_auth:
+                return None
             raise RuntimeError(
                 'HF_TOKEN is not set and no cached Hugging Face token was found. '
                 'Run `hf auth login` or set $env:HF_TOKEN.'
@@ -291,10 +424,22 @@ class StateStore:
         *,
         commit_message: str | None = None,
     ) -> Path:
-        """Write text to local cache and push to HF Hub if enabled."""
+        """Write text to local cache atomically and push to HF Hub if enabled."""
         assert_repo_allowed(self.repo_id)
         local_file = self._local_path(rel_path)
-        local_file.write_text(content, encoding='utf-8')
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(local_file.parent),
+            prefix=f'.{local_file.name}.',
+            suffix='.tmp',
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(content)
+            os.replace(tmp_path, local_file)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
         api = self._get_api()
         if api is not None:
@@ -323,21 +468,68 @@ class StateStore:
         *,
         commit_message: str | None = None,
     ) -> Path:
-        content = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+        content = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
         return self.write_text(
             rel_path,
             content,
             commit_message=commit_message or f'Update {rel_path}',
         )
 
-    def read_jsonl(self, rel_path: str) -> list[dict[str, Any]]:
+    def read_jsonl(
+        self,
+        rel_path: str,
+        *,
+        skip_invalid: bool = False,
+    ) -> list[dict[str, Any]]:
         raw = self.read_text(rel_path, default='')
         records: list[dict[str, Any]] = []
-        for line in raw.splitlines():
+        for line_num, line in enumerate(raw.splitlines(), start=1):
             stripped = line.strip()
-            if stripped:
-                records.append(json.loads(stripped))
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                if skip_invalid:
+                    logger.warning(
+                        'Skipping invalid JSONL line %d in %s: %s',
+                        line_num,
+                        rel_path,
+                        exc,
+                    )
+                    continue
+                raise
+            if not isinstance(parsed, dict):
+                if skip_invalid:
+                    logger.warning(
+                        'Skipping non-object JSONL line %d in %s',
+                        line_num,
+                        rel_path,
+                    )
+                    continue
+                raise ValueError(
+                    f'JSONL line {line_num} in {rel_path} must be a JSON object'
+                )
+            records.append(parsed)
         return records
+
+    def write_jsonl(
+        self,
+        rel_path: str,
+        records: list[dict[str, Any]],
+        *,
+        commit_message: str | None = None,
+    ) -> Path:
+        lines = [
+            json.dumps(rec, ensure_ascii=False, allow_nan=False)
+            for rec in records
+        ]
+        content = ('\n'.join(lines) + '\n') if lines else ''
+        return self.write_text(
+            rel_path,
+            content,
+            commit_message=commit_message or f'Update {rel_path}',
+        )
 
     def append_jsonl(
         self,
@@ -351,7 +543,7 @@ class StateStore:
         existing = self.read_text(rel_path, default='')
         lines = [line for line in existing.splitlines() if line.strip()]
         for rec in records:
-            lines.append(json.dumps(rec, ensure_ascii=False))
+            lines.append(json.dumps(rec, ensure_ascii=False, allow_nan=False))
         content = '\n'.join(lines) + '\n'
         return self.write_text(
             rel_path,
@@ -421,7 +613,7 @@ class DatastoreSync:
         target = self.local_root / safe
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
-            json.dumps(record, indent=2, ensure_ascii=False) + '\n',
+            json.dumps(record, indent=2, ensure_ascii=False, allow_nan=False) + '\n',
             encoding='utf-8',
         )
         return target

@@ -22,7 +22,7 @@ FORBIDDEN_REPOS: frozenset[str] = frozenset(
 )
 
 _HF_URL_PREFIX_RE = re.compile(
-    r'^https?://huggingface\.co/(?:datasets/|spaces/)?',
+    r'^https?://(?:www\.)?huggingface\.co/(?:datasets/|spaces/)?',
     re.IGNORECASE,
 )
 
@@ -31,12 +31,16 @@ class ProductionRepoBlockedError(RuntimeError):
     """Raised when an operation attempts to target a forbidden upstream repo."""
 
 
-def normalize_repo_id(repo_id: str) -> str:
-    """Normalize a Hugging Face repo ID or URL to lowercase ``owner/name``."""
+def _strip_repo_id(repo_id: str) -> str:
     cleaned = repo_id.strip()
     cleaned = _HF_URL_PREFIX_RE.sub('', cleaned)
-    cleaned = cleaned.strip('/')
-    return cleaned.lower()
+    cleaned = cleaned.split('?', 1)[0].split('#', 1)[0]
+    return cleaned.strip('/')
+
+
+def normalize_repo_id(repo_id: str) -> str:
+    """Normalize a Hugging Face repo ID or URL to lowercase ``owner/name``."""
+    return _strip_repo_id(repo_id).lower()
 
 
 def assert_repo_allowed(repo_id: str) -> str:
@@ -48,7 +52,7 @@ def assert_repo_allowed(repo_id: str) -> str:
     if not isinstance(repo_id, str) or not repo_id.strip():
         raise ValueError('repo_id must be a non-empty string')
 
-    stripped = _HF_URL_PREFIX_RE.sub('', repo_id.strip()).strip('/')
+    stripped = _strip_repo_id(repo_id)
     normalized = stripped.lower()
     if normalized in FORBIDDEN_REPOS:
         raise ProductionRepoBlockedError(

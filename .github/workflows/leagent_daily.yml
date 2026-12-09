@@ -1,8 +1,6 @@
-name: leagent_eee Acquisition
+name: leagent_eee Manual Acquisition (Legacy)
 
 on:
-  schedule:
-    - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
       pipeline:
@@ -30,8 +28,8 @@ on:
       dry_run:
         description: 'Run without pushing to HF Hub'
         required: false
-        default: 'false'
-        type: string
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -39,12 +37,6 @@ permissions:
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      LEAGENT_STATE_REPO: deeplumiere/leagent_eee
-      EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
-      LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
     steps:
       - uses: actions/checkout@v6.0.3
         with:
@@ -61,21 +53,35 @@ jobs:
           pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai pypdf rich beautifulsoup4
 
       - name: Run leagent_eee
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LEAGENT_STATE_REPO: deeplumiere/leagent_eee
+          EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
+          LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
+          PIPELINE: ${{ inputs.pipeline }}
+          SOURCE: ${{ inputs.source }}
+          SOURCE_NAME: ${{ inputs.source_name }}
+          ORGANIZATION: ${{ inputs.organization }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          set -euo pipefail
           DRY=""
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+          if [ "${DRY_RUN}" = "true" ]; then
             DRY="--dry-run"
           fi
-          if [ "${{ github.event.inputs.pipeline }}" = "build-adapter" ]; then
-            python -m leagent_eee build-adapter "${{ github.event.inputs.source }}" "${{ github.event.inputs.source_name }}" "${{ github.event.inputs.organization }}" --adapter-dir every_eval_ever/adapters/generated $DRY
+          if [ "${PIPELINE}" = "build-adapter" ]; then
+            python -m leagent_eee build-adapter "${SOURCE}" "${SOURCE_NAME}" "${ORGANIZATION}" --adapter-dir leagent_eee/adapters ${DRY}
           else
-            python -m leagent_eee pdf "${{ github.event.inputs.source }}" --org "${{ github.event.inputs.organization }}" --benchmark "${{ github.event.inputs.source_name }}" $DRY
+            python -m leagent_eee pdf "${SOURCE}" --org "${ORGANIZATION}" --benchmark "${SOURCE_NAME}" ${DRY}
           fi
 
       - name: Commit & push generated adapters to GitHub
-        if: github.event.inputs.pipeline == 'build-adapter' && github.event.inputs.dry_run != 'true'
+        if: inputs.pipeline == 'build-adapter' && inputs.dry_run != true
+        env:
+          SOURCE_NAME: ${{ inputs.source_name }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add every_eval_ever/adapters/generated/
-          git diff --staged --quiet || (git commit -m "Add auto-built adapter for ${{ github.event.inputs.source_name }}" && git push)
+          git add leagent_eee/adapters/
+          git diff --staged --quiet || (git commit -m "Add auto-built adapter for ${SOURCE_NAME}" && git push)

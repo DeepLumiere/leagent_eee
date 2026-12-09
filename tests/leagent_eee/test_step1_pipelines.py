@@ -333,3 +333,31 @@ if __name__ == "__main__":
     assert res.exploration_steps == 1
     assert res.records_count == 1
 
+
+def test_normalizer_infers_model_availability_and_deployment_enums() -> None:
+    from leagent_eee.extract.eee_normalizer import canonicalize_with_entity_registry
+
+    claude_rec = {
+        'model_info': {
+            'name': 'Claude Sonnet 4.5',
+            'id': 'anthropic/claude-sonnet-4-5',
+            'developer': 'anthropic',
+            'additional_details': {'deployment_type': 'unknown', 'model_availability': 'unknown'},
+        }
+    }
+    canonicalize_with_entity_registry(claude_rec)
+    assert claude_rec['model_info']['additional_details']['model_availability'] == 'closed_weights'
+    assert claude_rec['model_info']['additional_details']['deployment_type'] == 'externally_managed'
+
+    llama_rec = {
+        'model_info': {
+            'name': 'Llama-3.3-70B-Instruct',
+            'id': 'meta-llama/Llama-3.3-70B-Instruct',
+            'developer': 'meta-llama',
+            'additional_details': {'deployment_type': 'unknown', 'model_availability': 'unknown'},
+        }
+    }
+    canonicalize_with_entity_registry(llama_rec)
+    assert llama_rec['model_info']['additional_details']['model_availability'] == 'open_weights'
+    assert llama_rec['model_info']['additional_details']['deployment_type'] == 'self_deployed'
+
