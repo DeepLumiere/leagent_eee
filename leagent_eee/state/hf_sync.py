@@ -359,12 +359,6 @@ class StateStore:
         is_dry_run = self.config.dry_run if dry_run is None else dry_run
         created: list[str] = []
 
-        for rel_path, default_content in DEFAULT_SEED_FILES.items():
-            local_file = self._local_path(rel_path)
-            if not local_file.exists():
-                local_file.write_text(default_content, encoding='utf-8')
-                created.append(rel_path)
-
         api = None if is_dry_run else self._get_api()
         if api is not None:
             api.create_repo(
@@ -373,7 +367,27 @@ class StateStore:
                 exist_ok=True,
             )
             existing = set(api.list_repo_files(repo_id=self.repo_id, repo_type='dataset'))
-            to_upload = [p for p in DEFAULT_SEED_FILES if p not in existing]
+            to_upload: list[str] = []
+            for rel_path, default_content in DEFAULT_SEED_FILES.items():
+                local_file = self._local_path(rel_path)
+                if rel_path in existing:
+                    if not local_file.exists():
+                        try:
+                            api.hf_hub_download(
+                                repo_id=self.repo_id,
+                                repo_type='dataset',
+                                filename=rel_path,
+                                local_dir=str(self.local_root),
+                            )
+                        except Exception:
+                            local_file.write_text(default_content, encoding='utf-8')
+                            created.append(rel_path)
+                else:
+                    if not local_file.exists():
+                        local_file.write_text(default_content, encoding='utf-8')
+                        created.append(rel_path)
+                    to_upload.append(rel_path)
+
             if to_upload:
                 from huggingface_hub import CommitOperationAdd
 
@@ -390,6 +404,14 @@ class StateStore:
                     operations=ops,
                     commit_message='Initialize leagent_eee operational state layout',
                 )
+            return created
+
+        for rel_path, default_content in DEFAULT_SEED_FILES.items():
+            local_file = self._local_path(rel_path)
+            if not local_file.exists():
+                local_file.write_text(default_content, encoding='utf-8')
+                created.append(rel_path)
+
         return created
 
     def read_text(self, rel_path: str, *, default: str | None = None) -> str:
