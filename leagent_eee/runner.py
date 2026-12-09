@@ -412,6 +412,55 @@ def register_local_adapters(
     return registered
 
 
+def _quarantine_full_record(
+    raw_item: dict[str, Any],
+    *,
+    bid: str | None,
+    src_bid: Any,
+    default_bench_name: str,
+    src_url: str,
+    akey: str,
+    eff_catalog: CatalogStore,
+    resolver: ModelResolver,
+    eff_store: StateStore,
+) -> int:
+    """Quarantine evaluation results from an unplaced/unknown-developer record."""
+    mi = raw_item.get('model_info') or {}
+    m_raw = str(mi.get('name') or mi.get('id') or '').strip()
+    d_raw = mi.get('developer')
+    sm = raw_item.get('source_metadata') or {}
+    el = raw_item.get('eval_library') or {}
+    count = 0
+    for er in raw_item.get('evaluation_results') or []:
+        if not isinstance(er, dict):
+            continue
+        mc = er.get('metric_config') or {}
+        sc = er.get('score_details') or {}
+        thin_q = {
+            'benchmark_id': bid or src_bid or str(er.get('evaluation_name') or default_bench_name),
+            'evaluation_name': str(er.get('evaluation_name') or default_bench_name),
+            'model_raw': m_raw,
+            'developer_raw': d_raw,
+            'score': sc.get('score'),
+            'metric_id': str(mc.get('metric_id') or mc.get('metric_name') or 'score'),
+            'metric_name': str(mc.get('metric_name') or mc.get('metric_id') or 'Score'),
+            'harness': str(el.get('name') or 'leagent_eee'),
+            'retrieved_timestamp': raw_item.get('retrieved_timestamp'),
+            'source_metadata_overrides': sm,
+        }
+        h_q = hydrate_thin_score(
+            thin_q,
+            catalog=eff_catalog,
+            resolver=resolver,
+            source_url=src_url,
+            adapter_key=akey,
+        )
+        if h_q.quarantine_entry is not None:
+            quarantine_score(eff_store, h_q.quarantine_entry)
+            count += 1
+    return count
+
+
 def sync_sources(
     config: LeagentConfig | None = None,
     *,
@@ -745,35 +794,17 @@ def sync_sources(
                         d_raw = mi.get('developer')
                         m_res = resolver.resolve(m_raw, str(d_raw) if d_raw else None)
                         if not m_res.resolved:
-                            sm = raw_item.get('source_metadata') or {}
-                            el = raw_item.get('eval_library') or {}
-                            for er in raw_item.get('evaluation_results') or []:
-                                if not isinstance(er, dict):
-                                    continue
-                                mc = er.get('metric_config') or {}
-                                sc = er.get('score_details') or {}
-                                thin_q = {
-                                    'benchmark_id': bid or src.get('benchmark_id') or str(er.get('evaluation_name') or default_bench_name),
-                                    'evaluation_name': str(er.get('evaluation_name') or default_bench_name),
-                                    'model_raw': m_raw,
-                                    'developer_raw': d_raw,
-                                    'score': sc.get('score'),
-                                    'metric_id': str(mc.get('metric_id') or mc.get('metric_name') or 'score'),
-                                    'metric_name': str(mc.get('metric_name') or mc.get('metric_id') or 'Score'),
-                                    'harness': str(el.get('name') or 'leagent_eee'),
-                                    'retrieved_timestamp': raw_item.get('retrieved_timestamp'),
-                                    'source_metadata_overrides': sm,
-                                }
-                                h_q = hydrate_thin_score(
-                                    thin_q,
-                                    catalog=eff_catalog,
-                                    resolver=resolver,
-                                    source_url=src_url,
-                                    adapter_key=akey,
-                                )
-                                if h_q.quarantine_entry is not None:
-                                    quarantine_score(eff_store, h_q.quarantine_entry)
-                                    quarantined_count += 1
+                            quarantined_count += _quarantine_full_record(
+                                raw_item,
+                                bid=bid,
+                                src_bid=src.get('benchmark_id'),
+                                default_bench_name=default_bench_name,
+                                src_url=src_url,
+                                akey=akey,
+                                eff_catalog=eff_catalog,
+                                resolver=resolver,
+                                eff_store=eff_store,
+                            )
                             continue
 
                     rec = normalize_extracted_record(
@@ -807,11 +838,26 @@ def sync_sources(
                 )
                 if path_err or not vrep.valid:
                     staged_path.unlink(missing_ok=True)
-                    failed_validation += 1
                     err_txt = path_err or '; '.join(
                         f"{e.get('loc', '')}: {e.get('msg', '')}".strip(': ')
                         for e in vrep.errors[:3]
                     )
+                    if 'model developer must be known' in err_txt.lower():
+                        q_added = _quarantine_full_record(
+                            raw_item,
+                            bid=bid,
+                            src_bid=src.get('benchmark_id'),
+                            default_bench_name=default_bench_name,
+                            src_url=src_url,
+                            akey=akey,
+                            eff_catalog=eff_catalog,
+                            resolver=resolver,
+                            eff_store=eff_store,
+                        )
+                        if q_added > 0:
+                            quarantined_count += q_added
+                            continue
+                    failed_validation += 1
                     item_errors.append(f'{sid}[{repo_path}]: {err_txt}')
                     continue
 
