@@ -256,6 +256,13 @@ def onboard_paper(
     abs_match = _ARXIV_ABS_RE.match(source_clean)
     if abs_match:
         scrape_target = f'https://arxiv.org/pdf/{abs_match.group(1)}.pdf'
+    elif (
+        is_url
+        and arxiv_id
+        and 'arxiv.org/pdf/' not in source_clean.lower()
+        and ('huggingface.co/papers/' in source_clean.lower() or 'arxiv.org/html/' in source_clean.lower())
+    ):
+        scrape_target = f'https://arxiv.org/pdf/{arxiv_id}.pdf'
 
     with tempfile.TemporaryDirectory() as scrape_cache_tmp:
         scrape_cfg = replace(cfg, dry_run=True, local_cache_dir=Path(scrape_cache_tmp))
@@ -883,3 +890,309 @@ def onboard_organization(
         discovered_urls=new_urls,
         queued_count=queued_count,
     )
+
+
+@dataclass
+class BatchOnboardItem:
+    """Outcome for a single candidate processed by ``onboard_discovered_queue``."""
+
+    candidate_id: str
+    kind: str
+    url: str
+    title: str
+    success: bool
+    published_count: int = 0
+    quarantined_count: int = 0
+    benchmark_id: str = ''
+    adapter_key: str = ''
+    error: str = ''
+
+
+@dataclass
+class BatchOnboardReport:
+    """Summary of batch onboarding from ``discover/discovered.json``."""
+
+    limit: int
+    kind: str
+    total_eligible: int = 0
+    processed: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    skipped: int = 0
+    published_count: int = 0
+    quarantined_count: int = 0
+    remaining_catalog: int = 0
+    items: list[BatchOnboardItem] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _is_paper_candidate(item: dict[str, Any]) -> bool:
+    kind = str(item.get('kind') or '').strip().lower()
+    if kind == 'paper':
+        return True
+    if item.get('arxiv_id'):
+        return True
+    url = str(item.get('url') or '').lower()
+    return any(
+        tok in url
+        for tok in ('arxiv.org/abs/', 'arxiv.org/pdf/', 'arxiv.org/html/', 'huggingface.co/papers/')
+    )
+
+
+def _is_leaderboard_candidate(item: dict[str, Any]) -> bool:
+    kind = str(item.get('kind') or '').strip().lower()
+    return kind in {'leaderboard', 'benchmark'} and not _is_paper_candidate(item)
+
+
+def onboard_discovered_queue(
+    config: LeagentConfig | None = None,
+    *,
+    limit: int = 10,
+    kind: str = 'paper',
+    adapter_dir: Path | None = None,
+    backend: ModelBackend | None = None,
+    publish: bool = True,
+    pr_gate: bool = True,
+    auto_register_models: bool = False,
+    store: StateStore | None = None,
+    catalog: CatalogStore | None = None,
+    datastore: DatastoreSync | None = None,
+) -> BatchOnboardReport:
+    """Process up to ``limit`` top-scored unreviewed candidates from ``discover/discovered.json``."""
+    cfg = config or LeagentConfig.from_env()
+    eff_store = store or StateStore(cfg, require_auth=not cfg.dry_run)
+    eff_store.init_repo_layout()
+    eff_catalog = catalog or CatalogStore(eff_store)
+    eff_datastore = datastore or DatastoreSync(cfg)
+
+    norm_kind = (kind or 'paper').strip().lower()
+    if norm_kind not in {'paper', 'leaderboard', 'all'}:
+        raise ValueError(f'Unsupported kind={kind!r}; expected paper, leaderboard, or all.')
+
+    discovered_doc = eff_store.read_json(
+        'discover/discovered.json',
+        default=DEFAULT_DISCOVERED_STATE,
+    )
+    if not isinstance(discovered_doc, dict):
+        discovered_doc = copy.deepcopy(DEFAULT_DISCOVERED_STATE)
+    catalog_items = [
+        item for item in (discovered_doc.get('catalog') or []) if isinstance(item, dict)
+    ]
+
+    reviewed_doc = eff_store.read_json(
+        'discover/reviewed.json',
+        default=DEFAULT_REVIEWED_STATE,
+    )
+    reviewed_map = (
+        reviewed_doc.get('items')
+        if isinstance(reviewed_doc, dict) and isinstance(reviewed_doc.get('items'), dict)
+        else {}
+    )
+    reviewed_urls: set[str] = set()
+    for rev in reviewed_map.values():
+        if isinstance(rev, dict):
+            cu = str(rev.get('canonical_url') or rev.get('url') or '').strip()
+            if cu:
+                reviewed_urls.add(canonicalize_url(cu) if '://' in cu else cu)
+
+    eligible: list[dict[str, Any]] = []
+    for item in catalog_items:
+        cid = str(item.get('candidate_id') or '').strip()
+        url = str(item.get('url') or '').strip()
+        canon_url = canonicalize_url(url) if '://' in url else url
+        if not url:
+            continue
+        if (cid and cid in reviewed_map) or (canon_url and canon_url in reviewed_urls):
+            continue
+        is_paper = _is_paper_candidate(item)
+        is_lb = _is_leaderboard_candidate(item)
+        if norm_kind == 'paper' and not is_paper:
+            continue
+        if norm_kind == 'leaderboard' and not is_lb:
+            continue
+        if norm_kind == 'all' and not (is_paper or is_lb):
+            continue
+        eligible.append(item)
+
+    eligible.sort(
+        key=lambda c: (
+            float(c.get('stageB_score') or c.get('score') or 0.0),
+            float(c.get('stageA_score') or 0.0),
+            int(c.get('upvotes') or 0) + int(c.get('stars') or 0),
+        ),
+        reverse=True,
+    )
+
+    batch = eligible[: max(0, int(limit))]
+    report = BatchOnboardReport(
+        limit=max(0, int(limit)),
+        kind=norm_kind,
+        total_eligible=len(eligible),
+    )
+
+    processed_ids: set[str] = set()
+    processed_urls: set[str] = set()
+
+    for item in batch:
+        cid = str(item.get('candidate_id') or '').strip()
+        url = str(item.get('url') or '').strip()
+        title = str(item.get('title') or '').strip()
+        org = str(item.get('org') or '').strip()
+        is_paper = _is_paper_candidate(item)
+        item_kind = 'paper' if is_paper else 'leaderboard'
+        report.processed += 1
+
+        try:
+            if is_paper:
+                res_p = onboard_paper(
+                    url,
+                    organization=org,
+                    benchmark_hint=title,
+                    candidate_id=cid or None,
+                    config=cfg,
+                    backend=backend,
+                    publish=publish,
+                    auto_register_models=auto_register_models,
+                    store=eff_store,
+                    catalog=eff_catalog,
+                    datastore=eff_datastore,
+                )
+                if res_p.success:
+                    report.succeeded += 1
+                    report.published_count += res_p.published_count
+                    report.quarantined_count += res_p.quarantined_count
+                    report.items.append(
+                        BatchOnboardItem(
+                            candidate_id=cid,
+                            kind=item_kind,
+                            url=url,
+                            title=title,
+                            success=True,
+                            published_count=res_p.published_count,
+                            quarantined_count=res_p.quarantined_count,
+                            benchmark_id=res_p.benchmark_id,
+                        )
+                    )
+                else:
+                    err = '; '.join(res_p.errors) or 'paper_onboarding_failed'
+                    report.failed += 1
+                    report.errors.append(f'{cid or url}: {err}')
+                    _mark_reviewed(
+                        eff_store,
+                        candidate_id=cid or None,
+                        url=url,
+                        title=title,
+                        decision='rejected',
+                        reason=f'auto_onboard_failed: {err[:160]}',
+                    )
+                    report.items.append(
+                        BatchOnboardItem(
+                            candidate_id=cid,
+                            kind=item_kind,
+                            url=url,
+                            title=title,
+                            success=False,
+                            error=err,
+                        )
+                    )
+            else:
+                sname = title or _slugify(urlparse(url).netloc or 'leaderboard')
+                res_l = onboard_leaderboard(
+                    url,
+                    source_name=sname,
+                    organization=org or 'unspecified',
+                    adapter_dir=adapter_dir,
+                    candidate_id=cid or None,
+                    config=cfg,
+                    backend=backend,
+                    publish=publish,
+                    pr_gate=pr_gate,
+                    store=eff_store,
+                    catalog=eff_catalog,
+                    datastore=eff_datastore,
+                )
+                if res_l.success:
+                    report.succeeded += 1
+                    report.published_count += res_l.published_count
+                    report.items.append(
+                        BatchOnboardItem(
+                            candidate_id=cid,
+                            kind=item_kind,
+                            url=url,
+                            title=title,
+                            success=True,
+                            published_count=res_l.published_count,
+                            benchmark_id=res_l.benchmark_id,
+                            adapter_key=res_l.adapter_key,
+                        )
+                    )
+                else:
+                    err = '; '.join(res_l.errors) or 'leaderboard_onboarding_failed'
+                    report.failed += 1
+                    report.errors.append(f'{cid or url}: {err}')
+                    _mark_reviewed(
+                        eff_store,
+                        candidate_id=cid or None,
+                        url=url,
+                        title=title,
+                        decision='rejected',
+                        reason=f'auto_onboard_failed: {err[:160]}',
+                    )
+                    report.items.append(
+                        BatchOnboardItem(
+                            candidate_id=cid,
+                            kind=item_kind,
+                            url=url,
+                            title=title,
+                            success=False,
+                            error=err,
+                        )
+                    )
+        except Exception as exc:
+            err = str(exc)
+            report.failed += 1
+            report.errors.append(f'{cid or url}: {err}')
+            _mark_reviewed(
+                eff_store,
+                candidate_id=cid or None,
+                url=url,
+                title=title,
+                decision='rejected',
+                reason=f'auto_onboard_exception: {err[:160]}',
+            )
+            report.items.append(
+                BatchOnboardItem(
+                    candidate_id=cid,
+                    kind=item_kind,
+                    url=url,
+                    title=title,
+                    success=False,
+                    error=err,
+                )
+            )
+
+        if cid:
+            processed_ids.add(cid)
+        canon_url = canonicalize_url(url) if '://' in url else url
+        if canon_url:
+            processed_urls.add(canon_url)
+
+    if processed_ids or processed_urls:
+        remaining = [
+            item
+            for item in catalog_items
+            if str(item.get('candidate_id') or '').strip() not in processed_ids
+            and (canonicalize_url(str(item.get('url') or '').strip()) if '://' in str(item.get('url') or '') else str(item.get('url') or '').strip()) not in processed_urls
+        ]
+        discovered_doc['catalog'] = remaining
+        discovered_doc['updated_at'] = _now_iso()
+        eff_store.write_json(
+            'discover/discovered.json',
+            discovered_doc,
+            commit_message=f'Processed {report.processed} discovered candidate(s) via onboard-queue',
+        )
+        report.remaining_catalog = len(remaining)
+    else:
+        report.remaining_catalog = len(catalog_items)
+
+    return report

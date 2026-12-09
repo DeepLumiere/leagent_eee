@@ -15,6 +15,7 @@ from leagent_eee.config import LeagentConfig
 from leagent_eee.discover.core import run_discovery
 from leagent_eee.extract.eee_normalizer import rematch_quarantine
 from leagent_eee.onboard import (
+    onboard_discovered_queue,
     onboard_leaderboard,
     onboard_organization,
     onboard_paper,
@@ -127,6 +128,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_onb.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
     p_onb.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
+
+    # 3b. onboard-queue
+    p_oq = sub.add_parser(
+        'onboard-queue',
+        help='Batch-onboard top unreviewed candidates from discover/discovered.json',
+    )
+    p_oq.add_argument(
+        '--limit',
+        type=int,
+        default=10,
+        help='Maximum number of candidates to onboard per run (default: 10)',
+    )
+    p_oq.add_argument(
+        '--kind',
+        choices=['paper', 'leaderboard', 'all'],
+        default='paper',
+        help='Candidate kind to onboard from the catalog queue',
+    )
+    p_oq.add_argument(
+        '--adapter-dir',
+        default='leagent_eee/adapters',
+        help='Local directory for generated leaderboard adapters',
+    )
+    p_oq.add_argument(
+        '--auto-register-models',
+        action='store_true',
+        help='Automatically register unknown models during paper onboarding instead of quarantining',
+    )
+    p_oq.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
+    p_oq.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
 
     # 4. sync
     p_sync = sub.add_parser(
@@ -246,6 +277,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(_dump_json(asdict(res_o)))
             return 0 if res_o.success else 1
+
+    if args.command == 'onboard-queue':
+        rep_q = onboard_discovered_queue(
+            cfg,
+            limit=args.limit,
+            kind=args.kind,
+            adapter_dir=Path(args.adapter_dir) if args.adapter_dir else None,
+            publish=not args.dry_run,
+            auto_register_models=args.auto_register_models,
+            store=store,
+        )
+        print(_dump_json(asdict(rep_q)))
+        return 0 if (rep_q.succeeded > 0 or rep_q.processed == 0 or not rep_q.errors) else 1
 
     if args.command == 'sync':
         report = sync_sources(

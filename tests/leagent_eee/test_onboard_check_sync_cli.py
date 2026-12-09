@@ -900,3 +900,105 @@ def test_cli_help_json_dry_run_and_require_auth(tmp_path: Path, monkeypatch, cap
     with patch('huggingface_hub.get_token', return_value=None):
         with pytest.raises(RuntimeError, match='HF_TOKEN'):
             cli_main(['rematch', '--json'])
+
+
+def test_onboard_discovered_queue_respects_limit_reviewed_and_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from leagent_eee.onboard import OnboardPaperResult, onboard_discovered_queue
+
+    monkeypatch.setenv('LEAGENT_CACHE_DIR', str(tmp_path))
+    cfg = LeagentConfig.from_env(dry_run=True)
+    store = StateStore(cfg)
+    store.init_repo_layout()
+
+    store.write_json(
+        'discover/discovered.json',
+        {
+            'version': 1,
+            'updated_at': '',
+            'seen': {},
+            'catalog': [
+                {
+                    'candidate_id': 'c_already',
+                    'kind': 'paper',
+                    'url': 'https://arxiv.org/abs/2601.00001',
+                    'title': 'Already Reviewed Bench',
+                    'stageB_score': 0.99,
+                },
+                {
+                    'candidate_id': 'c_top1',
+                    'kind': 'paper',
+                    'url': 'https://huggingface.co/papers/2601.00002',
+                    'arxiv_id': '2601.00002',
+                    'title': 'Top Paper 1',
+                    'stageB_score': 0.95,
+                },
+                {
+                    'candidate_id': 'c_lb',
+                    'kind': 'leaderboard',
+                    'url': 'https://example.com/board',
+                    'title': 'Board 1',
+                    'stageB_score': 0.92,
+                },
+                {
+                    'candidate_id': 'c_top2',
+                    'kind': 'paper',
+                    'url': 'https://arxiv.org/abs/2601.00003',
+                    'arxiv_id': '2601.00003',
+                    'title': 'Top Paper 2',
+                    'stageB_score': 0.85,
+                },
+            ],
+            'watch': [],
+            'papers': [],
+        },
+    )
+    store.write_json(
+        'discover/reviewed.json',
+        {
+            'version': 1,
+            'updated_at': '',
+            'items': {
+                'c_already': {
+                    'candidate_id': 'c_already',
+                    'url': 'https://arxiv.org/abs/2601.00001',
+                    'canonical_url': 'https://arxiv.org/abs/2601.00001',
+                    'decision': 'accepted',
+                }
+            },
+        },
+    )
+
+    called: list[str] = []
+
+    def _fake_onboard_paper(source: str, **kwargs: Any) -> OnboardPaperResult:
+        called.append(source)
+        return OnboardPaperResult(
+            success=True,
+            source=source,
+            benchmark_id='bench',
+            published_count=2,
+            quarantined_count=1,
+        )
+
+    with patch('leagent_eee.onboard.onboard_paper', side_effect=_fake_onboard_paper):
+        rep = onboard_discovered_queue(cfg, limit=1, kind='paper', publish=False, store=store)
+
+    assert rep.total_eligible == 2
+    assert rep.processed == 1
+    assert rep.succeeded == 1
+    assert rep.published_count == 2
+    assert rep.quarantined_count == 1
+    assert called == ['https://huggingface.co/papers/2601.00002']
+    assert rep.remaining_catalog == 3
+
+    # Also verify CLI subcommand wiring
+    with patch('leagent_eee.__main__.onboard_discovered_queue') as mock_oq:
+        mock_oq.return_value = rep
+        assert cli_main(['onboard-queue', '--limit', '10', '--kind', 'paper', '--dry-run', '--json']) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out['processed'] == 1
+        assert out['succeeded'] == 1
