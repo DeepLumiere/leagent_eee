@@ -52,11 +52,14 @@ def read_arxiv(
             cfg.get('categories') or ['cs.CL', 'cs.LG', 'cs.AI', 'cs.CV', 'cs.RO']
         )
         keywords = list(
-            cfg.get('keywords') or ['benchmark', 'leaderboard', 'evaluation']
+            cfg.get('keywords') or ['ti:benchmark', 'ti:leaderboard', 'abs:leaderboard']
         )
         max_results = int(cfg.get('max_results') or source_cfg.get('max_items') or 50)
         cat_query = ' OR '.join(f'cat:{c}' for c in categories)
-        kw_query = ' OR '.join(f'all:{k}' for k in keywords)
+        kw_query = ' OR '.join(
+            k if ':' in str(k) else f'all:{k}'
+            for k in keywords
+        )
         if cat_query and kw_query:
             search_query = f'({cat_query}) AND ({kw_query})'
         else:

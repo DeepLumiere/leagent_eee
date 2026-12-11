@@ -150,6 +150,38 @@ def _expand_compact_extraction(
     metric_configs = bmeta.get('metric_configs') if isinstance(bmeta.get('metric_configs'), dict) else {}
     desc = str(bmeta.get('description') or '').strip()
 
+    # Group-level scale reconciliation across all rows per (benchmark, metric_key)
+    group_values: dict[tuple[str, str], list[float]] = {}
+    for row in parsed['rows']:
+        if not isinstance(row, dict):
+            continue
+        row_bench = str(row.get('benchmark') or default_eval_name).strip() or default_eval_name
+        s_map = row.get('scores') if isinstance(row.get('scores'), dict) else (
+            {str(row.get('metric') or 'score').strip() or 'score': row['score']}
+            if row.get('score') is not None
+            else {}
+        )
+        for mk, rv in s_map.items():
+            if rv is None or isinstance(rv, bool):
+                continue
+            try:
+                nv = float(rv)
+            except (TypeError, ValueError):
+                continue
+            group_values.setdefault((row_bench, str(mk)), []).append(nv)
+
+    group_bounds: dict[tuple[str, str], tuple[float | str, float | str, str]] = {}
+    for gk, vals in group_values.items():
+        vmin, vmax = min(vals), max(vals)
+        if vmin < 0.0:
+            group_bounds[gk] = ('-Infinity', 'Infinity', 'score')
+        elif vmax > 100.0:
+            group_bounds[gk] = (0.0, 'Infinity', 'score')
+        elif vmax > 1.0:
+            group_bounds[gk] = (0.0, 100.0, 'percent')
+        else:
+            group_bounds[gk] = (0.0, 1.0, 'proportion')
+
     out: list[dict[str, Any]] = []
     for row in parsed['rows']:
         if not isinstance(row, dict):
@@ -178,20 +210,24 @@ def _expand_compact_extraction(
             except (TypeError, ValueError):
                 continue
             mc_src = metric_configs.get(metric_key) if isinstance(metric_configs.get(metric_key), dict) else {}
+            g_min, g_max, g_unit = group_bounds.get(
+                (row_bench, str(metric_key)),
+                (0.0, 100.0 if num_val > 1.0 else 1.0, 'percent' if num_val > 1.0 else 'proportion'),
+            )
             mc = {
                 'evaluation_description': str(mc_src.get('evaluation_description') or desc or f'{row_bench} {metric_key}'),
                 'metric_id': str(mc_src.get('metric_id') or re.sub(r'[^a-z0-9_]+', '_', metric_key.lower()).strip('_') or 'score'),
                 'metric_name': str(mc_src.get('metric_name') or metric_key),
                 'metric_kind': str(mc_src.get('metric_kind') or 'accuracy'),
-                'metric_unit': str(mc_src.get('metric_unit') or ('percent' if num_val > 1.0 else 'proportion')),
+                'metric_unit': str(mc_src.get('metric_unit') or g_unit),
                 'lower_is_better': bool(mc_src.get('lower_is_better', False)),
                 'score_type': (
                     str(mc_src.get('score_type')).strip().lower()
                     if str(mc_src.get('score_type') or '').strip().lower() in {'binary', 'continuous', 'levels'}
                     else 'continuous'
                 ),
-                'min_score': mc_src.get('min_score', 0.0),
-                'max_score': mc_src.get('max_score', 100.0 if num_val > 1.0 else 1.0),
+                'min_score': mc_src.get('min_score', g_min),
+                'max_score': mc_src.get('max_score', g_max),
             }
             er_item: dict[str, Any] = {
                 'evaluation_name': row_bench,

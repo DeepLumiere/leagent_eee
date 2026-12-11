@@ -176,6 +176,11 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Quarantine full EEE records whose model is not in registry/models.json',
     )
+    p_sync.add_argument(
+        '--register-builtins',
+        action='store_true',
+        help='Auto-register public runnable every_eval_ever adapters into source_registry.json',
+    )
     p_sync.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
     p_sync.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
 
@@ -300,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             publish=not args.dry_run,
             strict_model_registry=args.strict_model_registry,
+            register_builtins=args.register_builtins,
         )
         print(_dump_json(asdict(report)))
         return 0 if (report.failed == 0 and report.blocked_drop_guard == 0) else 1

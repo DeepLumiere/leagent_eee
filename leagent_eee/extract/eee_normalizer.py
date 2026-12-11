@@ -6,14 +6,16 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import quote_plus, urlparse
+from urllib.request import Request, urlopen
 
 from every_eval_ever.eval_types import EvaluationLog
 from every_eval_ever.helpers.eval_card_registry import Registry
@@ -55,6 +57,20 @@ _KNOWN_DEV_PREFIXES: tuple[tuple[str, str], ...] = (
     ('phi-', 'microsoft'),
     ('nova', 'amazon'),
     ('command', 'cohere'),
+    ('kimi', 'moonshotai'),
+    ('glm-', 'zai-org'),
+    ('chatglm', 'zai-org'),
+    ('minimax', 'MiniMaxAI'),
+    ('doubao', 'ByteDance-Seed'),
+    ('ouro-', 'ByteDance'),
+    ('ouro_', 'ByteDance'),
+    ('olmo', 'allenai'),
+    ('nemotron', 'nvidia'),
+    ('yi-', '01-ai'),
+    ('falcon', 'tiiuae'),
+    ('internvl', 'OpenGVLab'),
+    ('llava', 'llava-hf'),
+    ('qwq', 'Qwen'),
 )
 
 _CLOSED_MODEL_HINTS: tuple[str, ...] = (
@@ -159,6 +175,122 @@ def _score_bounds(score: float) -> tuple[float | str, float | str]:
     if score >= 0.0:
         return 0.0, 'Infinity'
     return '-Infinity', 'Infinity'
+
+
+_TRAILING_PAREN_RE = re.compile(r'^(?P<base>.+?)\s*\((?P<qual>[^()]+)\)\s*$')
+_HF_MODEL_CACHE: dict[str, tuple[str, str] | None] = {}
+
+
+def strip_model_qualifiers(raw: str) -> tuple[str, str]:
+    """Strip trailing parenthetical qualifiers like ``(Frozen, Depth 1)``.
+
+    Returns ``(base_name, qualifier_text)``.
+    """
+    text = str(raw or '').strip()
+    qualifiers: list[str] = []
+    while True:
+        match = _TRAILING_PAREN_RE.match(text)
+        if not match:
+            break
+        base = match.group('base').strip()
+        qual = match.group('qual').strip()
+        if not base:
+            break
+        qualifiers.insert(0, qual)
+        text = base
+    return text, '; '.join(qualifiers)
+
+
+def _default_hf_model_search(url: str, timeout: float = 5.0) -> Any:
+    req = Request(
+        url,
+        headers={
+            'Accept': 'application/json',
+            'User-Agent': 'leagent-eee/0.1',
+        },
+    )
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode('utf-8'))
+
+
+def resolve_hf_model_id(
+    model_raw: str,
+    *,
+    hf_fetcher: Callable[[str], Any] | None = None,
+    timeout: float = 5.0,
+) -> tuple[str, str] | None:
+    """Resolve a model name to ``(canonical_hf_id, developer)`` via HF Hub API."""
+    if hf_fetcher is None and (
+        os.environ.get('PYTEST_CURRENT_TEST')
+        or os.environ.get('LEAGENT_DISABLE_HF_LOOKUP') == '1'
+    ):
+        return None
+
+    base_name, _ = strip_model_qualifiers(model_raw)
+    if '/' in base_name:
+        base_name = base_name.split('/', 1)[1].strip()
+    if len(base_name) < 3:
+        return None
+
+    cache_key = base_name.lower()
+    if hf_fetcher is None and cache_key in _HF_MODEL_CACHE:
+        return _HF_MODEL_CACHE[cache_key]
+
+    url = (
+        'https://huggingface.co/api/models'
+        f'?search={quote_plus(base_name)}&limit=10&sort=downloads&direction=-1'
+    )
+    try:
+        payload = (
+            hf_fetcher(url)
+            if hf_fetcher is not None
+            else _default_hf_model_search(url, timeout=timeout)
+        )
+    except Exception:
+        if hf_fetcher is None:
+            _HF_MODEL_CACHE[cache_key] = None
+        return None
+
+    if not isinstance(payload, list):
+        if hf_fetcher is None:
+            _HF_MODEL_CACHE[cache_key] = None
+        return None
+
+    base_lower = base_name.lower()
+    base_norm = _norm_model_token(base_name)
+    exact_matches: list[tuple[int, str, str]] = []
+    norm_matches: list[tuple[int, str, str]] = []
+
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get('id') or item.get('modelId') or '').strip()
+        if '/' not in mid:
+            continue
+        org, repo = mid.split('/', 1)
+        org = org.strip()
+        repo = repo.strip()
+        if not org or not repo:
+            continue
+        downloads = int(item.get('downloads') or 0)
+        if repo.lower() == base_lower:
+            exact_matches.append((downloads, mid, org))
+        elif len(base_norm) >= 4 and _norm_model_token(repo) == base_norm:
+            norm_matches.append((downloads, mid, org))
+
+    chosen: tuple[str, str] | None = None
+    if exact_matches:
+        exact_matches.sort(key=lambda x: x[0], reverse=True)
+        _, mid, org = exact_matches[0]
+        chosen = (mid, org)
+    elif norm_matches:
+        norm_matches.sort(key=lambda x: x[0], reverse=True)
+        _, mid, org = norm_matches[0]
+        chosen = (mid, org)
+
+    if hf_fetcher is None:
+        _HF_MODEL_CACHE[cache_key] = chosen
+    return chosen
 
 
 def _infer_developer(
@@ -845,8 +977,16 @@ class ModelResolution:
 class ModelResolver:
     """Resolves model names/IDs/aliases/settingAliases against :class:`CatalogStore`."""
 
-    def __init__(self, catalog: CatalogStore) -> None:
+    def __init__(
+        self,
+        catalog: CatalogStore,
+        *,
+        hf_fetcher: Callable[[str], Any] | None = None,
+        enable_hf_lookup: bool = True,
+    ) -> None:
         self.catalog = catalog
+        self.hf_fetcher = hf_fetcher
+        self.enable_hf_lookup = enable_hf_lookup
 
     def _dev_matches(self, card: dict[str, Any], dev_canon: str | None) -> bool:
         if not dev_canon:
@@ -1070,7 +1210,73 @@ class ModelResolver:
                     generation_overrides=chosen_ov,
                 )
 
-        # 5. Never silently fabricate missing model cards
+        # 5. Try stripped base name (e.g. "Ouro-2.6B (Frozen, Depth 1)" -> "Ouro-2.6B")
+        base_raw, _qualifier = strip_model_qualifiers(raw)
+        if base_raw and base_raw != raw:
+            base_res = self._resolve_catalog_only(base_raw, dev_clean, dev_canon)
+            if base_res.resolved:
+                return base_res
+
+        # 6. Hugging Face Hub canonical model lookup
+        if self.enable_hf_lookup:
+            hf_match = resolve_hf_model_id(base_raw or raw, hf_fetcher=self.hf_fetcher)
+            if hf_match is not None:
+                hf_id, hf_dev = hf_match
+                inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+                    base_raw or raw,
+                    hf_id,
+                    hf_dev,
+                )
+                return ModelResolution(
+                    resolved=True,
+                    model_id=hf_id,
+                    model_card={
+                        'id': hf_id,
+                        'name': base_raw or raw,
+                        'developer': hf_dev,
+                        'aliases': [base_raw] if base_raw and base_raw != hf_id else [],
+                        'settingAliases': [],
+                        'deployment_type': inferred_deploy,
+                        'model_availability': inferred_avail,
+                        'additional_details': {'hf_resolved': 'true'},
+                    },
+                    strategy='hf_hub',
+                )
+
+        # 7. Never silently fabricate missing model cards
+        return ModelResolution(
+            resolved=False,
+            model_id=None,
+            model_card=None,
+            strategy='unresolved',
+        )
+
+    def _resolve_catalog_only(
+        self,
+        raw: str,
+        dev_clean: str | None,
+        dev_canon: str | None,
+    ) -> ModelResolution:
+        raw_lower = raw.lower()
+        raw_norm = _norm_model_token(raw)
+        models = self.catalog.load_models()
+        for mid, card in models.items():
+            cid = str(card.get('id') or mid)
+            if cid.lower() == raw_lower or (raw_norm and _norm_model_token(cid) == raw_norm):
+                return ModelResolution(
+                    resolved=True,
+                    model_id=cid,
+                    model_card=card,
+                    strategy='normalized_id',
+                )
+            cname = str(card.get('name') or '').strip()
+            if cname.lower() == raw_lower or (raw_norm and _norm_model_token(cname) == raw_norm):
+                return ModelResolution(
+                    resolved=True,
+                    model_id=cid,
+                    model_card=card,
+                    strategy='normalized_id',
+                )
         return ModelResolution(
             resolved=False,
             model_id=None,

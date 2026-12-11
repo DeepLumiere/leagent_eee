@@ -283,6 +283,7 @@ class SyncRunReport:
     skipped: int = 0
     blocked_drop_guard: int = 0
     failed: int = 0
+    static_benchmarks_skipped: int = 0
     published_records: int = 0
     quarantined_records: int = 0
     outcomes: list[SyncOutcome] = field(default_factory=list)
@@ -412,6 +413,62 @@ def register_local_adapters(
     return registered
 
 
+_TOKEN_GATED_BUILTIN_ENVS: dict[str, str] = {
+    'paperswithcode': 'PAPERSWITHCODE_HF_TOKEN',
+    'openeval': 'OPENEVAL_HF_TOKEN',
+    'artificial_analysis': 'ARTIFICIAL_ANALYSIS_API_KEY',
+}
+
+
+def register_builtin_adapters(catalog: CatalogStore) -> int:
+    """Register public runnable ``every_eval_ever`` adapters and clean legacy seed entries."""
+    sources = catalog.load_sources()
+    existing_keys = {str(s.get('adapter_key') or '').strip() for s in sources if isinstance(s, dict)}
+    changed = 0
+
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        sid = str(src.get('source_id') or '').strip()
+        if sid in {'allenai_evals', 'eleutherai_lm_eval'} and src.get('status') == 'active' and not src.get('adapter_key'):
+            src['status'] = 'discovery_only'
+            changed += 1
+        elif sid == 'stanford_crfm_helm' and src.get('status') == 'active' and src.get('adapter_key') == 'helm':
+            src['status'] = 'paused'
+            changed += 1
+
+    for spec in BY_KEY.values():
+        if not spec.runnable:
+            continue
+        req_env = _TOKEN_GATED_BUILTIN_ENVS.get(spec.key)
+        if req_env and not os.environ.get(req_env):
+            continue
+        if spec.key in existing_keys:
+            continue
+        sources.append(
+            {
+                'source_id': f'{spec.key}_builtin',
+                'organization': spec.key,
+                'url': '',
+                'source_kind': 'leaderboard',
+                'status': 'active',
+                'adapter_key': spec.key,
+                'last_checked': '',
+                'last_content_hash': '',
+                'last_source_version': '',
+                'needs_sync': True,
+                'known_eval_urls': [],
+                'notes': f'Built-in every_eval_ever adapter ({spec.key})',
+            }
+        )
+        existing_keys.add(spec.key)
+        changed += 1
+
+    if changed:
+        catalog.save_sources(sources)
+    return changed
+
+
 def _resolve_or_quarantine_full_record(
     raw_item: dict[str, Any],
     *,
@@ -477,6 +534,7 @@ def sync_sources(
     force: bool = False,
     publish: bool = True,
     strict_model_registry: bool = False,
+    register_builtins: bool = False,
     local_adapters_dir: Path | None = None,
     fetcher: Callable[[str], bytes | str] | None = None,
     subproc_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
@@ -487,6 +545,8 @@ def sync_sources(
     eff_store.init_repo_layout()
     eff_catalog = catalog or CatalogStore(eff_store)
     register_local_adapters(eff_catalog, local_adapters_dir=local_adapters_dir)
+    if register_builtins:
+        register_builtin_adapters(eff_catalog)
     eff_datastore = datastore or DatastoreSync(cfg)
     overlay = RegistryOverlay(eff_store)
     resolver = ModelResolver(eff_catalog)
@@ -512,6 +572,7 @@ def sync_sources(
             covered_bench_ids.add(bid)
         work_items.append(('source', src, bid, bcard))
 
+    static_benchmarks_skipped = 0
     for bid, bcard in benchmarks.items():
         if bid in covered_bench_ids or not isinstance(bcard, dict):
             continue
@@ -522,6 +583,9 @@ def sync_sources(
         if only_adapter and akey != only_adapter:
             continue
         if not akey and bcard.get('static') != 'paper':
+            continue
+        if bcard.get('static') == 'paper' and register_builtins and not only_source and not only_adapter:
+            static_benchmarks_skipped += 1
             continue
         pseudo_src = {
             'source_id': sid,
@@ -543,7 +607,11 @@ def sync_sources(
         dedup_doc = {'version': 1, 'hashes': []}
     known_hashes: set[str] = set(str(h) for h in (dedup_doc.get('hashes') or []) if h)
 
-    report = SyncRunReport(total_sources=len(work_items))
+    report = SyncRunReport(
+        total_sources=len(work_items),
+        skipped=static_benchmarks_skipped,
+        static_benchmarks_skipped=static_benchmarks_skipped,
+    )
     runner_fn = subproc_runner or subprocess.run
     sources_dirty = False
     benchmarks_dirty = False
@@ -668,15 +736,18 @@ def sync_sources(
                 )
                 continue
 
+            partial_exit_note = ''
             if getattr(proc, 'returncode', 1) != 0:
                 tail = ((proc.stderr or '') + '\n' + (proc.stdout or '')).strip()[-500:]
-                err_msg = f'{sid}: adapter exited with code {proc.returncode}: {tail}'
-                report.failed += 1
-                report.errors.append(err_msg)
-                report.outcomes.append(
-                    SyncOutcome(source_id=sid, adapter_key=akey, status='failed', error=err_msg)
-                )
-                continue
+                if not any(data_root.rglob('*.json')):
+                    err_msg = f'{sid}: adapter exited with code {proc.returncode}: {tail}'
+                    report.failed += 1
+                    report.errors.append(err_msg)
+                    report.outcomes.append(
+                        SyncOutcome(source_id=sid, adapter_key=akey, status='failed', error=err_msg)
+                    )
+                    continue
+                partial_exit_note = f'partial_exit_code_{proc.returncode}: {tail}'
 
             # Glob ONLY (tmp_path / 'data').rglob('*.json') — never adapter_reports/
             json_files = sorted(data_root.rglob('*.json'))
@@ -1002,12 +1073,13 @@ def sync_sources(
                 SyncOutcome(
                     source_id=sid,
                     adapter_key=akey,
-                    status='synced',
+                    status='synced_partial' if partial_exit_note else 'synced',
                     records_emitted=new_count,
                     valid_count=len(valid_files),
                     quarantined_count=quarantined_count,
                     published_count=published_count,
                     skipped_duplicate=skipped_duplicate,
+                    error=partial_exit_note,
                 )
             )
 

@@ -27,9 +27,11 @@ from leagent_eee.discover.core import (
 )
 from leagent_eee.extract.eee_normalizer import (
     ModelResolver,
+    _infer_developer,
     hydrate_thin_score,
     quarantine_score,
     stage_path_for_record,
+    strip_model_qualifiers,
 )
 from leagent_eee.leaderboard_crawler import discover_leaderboard_structure
 from leagent_eee.models.base import ModelBackend
@@ -352,24 +354,43 @@ def onboard_paper(
         model_id_raw = str(mi.get('id') or '').strip()
         model_name_raw = str(mi.get('name') or model_id_raw).strip()
         dev_raw = str(mi.get('developer') or '').strip()
-        model_lookup = model_id_raw or model_name_raw
+        base_name, qualifier_text = strip_model_qualifiers(model_name_raw or model_id_raw)
+        if '/' in base_name:
+            base_name = base_name.split('/', 1)[1].strip() or base_name
 
-        if (
-            auto_register_models
-            and model_lookup
-            and dev_raw
-            and dev_raw.lower() not in {'unknown', 'invalid', 'unspecified', 'none', 'n/a'}
-        ):
-            res_check = resolver.resolve(model_lookup, dev_raw)
-            if not res_check.resolved:
+        # Prefer catalog / HF Hub / known-prefix resolution over LLM-guessed developer
+        prefix_dev = _infer_developer(base_name, None, fallback='')
+        canon_res = resolver.resolve(base_name, prefix_dev or None)
+        if not canon_res.resolved and model_id_raw:
+            canon_res = resolver.resolve(model_id_raw, dev_raw or None)
+
+        if canon_res.resolved and canon_res.model_id and isinstance(canon_res.model_card, dict):
+            model_lookup = canon_res.model_id
+            dev_raw = str(canon_res.model_card.get('developer') or dev_raw).strip()
+            if auto_register_models and canon_res.strategy == 'hf_hub':
+                eff_catalog.upsert_model(copy.deepcopy(canon_res.model_card), commit=False)
+        else:
+            if prefix_dev:
+                dev_raw = prefix_dev
+                model_lookup = f'{dev_raw}/{base_name}' if base_name else (model_id_raw or model_name_raw)
+            else:
+                model_lookup = model_id_raw or (
+                    f'{dev_raw}/{base_name}' if (dev_raw and base_name) else model_name_raw
+                )
+            if (
+                auto_register_models
+                and base_name
+                and dev_raw
+                and dev_raw.lower() not in {'unknown', 'invalid', 'unspecified', 'none', 'n/a'}
+            ):
                 m_details = mi.get('additional_details') if isinstance(mi.get('additional_details'), dict) else {}
-                reg_id = model_id_raw or f'{dev_raw}/{model_name_raw}'
+                reg_id = f'{dev_raw}/{base_name}'
                 eff_catalog.upsert_model(
                     {
                         'id': reg_id,
-                        'name': model_name_raw or reg_id,
+                        'name': base_name,
                         'developer': dev_raw,
-                        'aliases': [model_name_raw] if model_name_raw and model_name_raw != reg_id else [],
+                        'aliases': [model_name_raw] if model_name_raw and model_name_raw != reg_id and model_name_raw != base_name else [],
                         'settingAliases': [],
                         'deployment_type': str(m_details.get('deployment_type') or 'unknown'),
                         'model_availability': str(m_details.get('model_availability') or 'unknown'),
@@ -394,6 +415,12 @@ def onboard_paper(
             metric_id = str(mc.get('metric_id') or mc.get('metric_name') or 'score').strip()
             metric_name = str(mc.get('metric_name') or metric_id).strip()
 
+            gen_cfg = copy.deepcopy(er.get('generation_config')) if isinstance(er.get('generation_config'), dict) else {}
+            if qualifier_text:
+                gen_details = gen_cfg.setdefault('additional_details', {})
+                if isinstance(gen_details, dict) and 'model_variant' not in gen_details:
+                    gen_details['model_variant'] = qualifier_text
+
             thin_score: dict[str, Any] = {
                 'benchmark_id': bid,
                 'evaluation_name': eval_name,
@@ -405,7 +432,7 @@ def onboard_paper(
                 'harness': str(el.get('name') or 'unknown'),
                 'evaluation_timestamp': rec.get('evaluation_timestamp'),
                 'retrieved_timestamp': rec.get('retrieved_timestamp'),
-                'generation_config': er.get('generation_config'),
+                'generation_config': gen_cfg or None,
                 'uncertainty': sc.get('uncertainty'),
                 'score_details_extra': sc.get('details') if isinstance(sc.get('details'), dict) else {},
                 'source_metadata_overrides': {
