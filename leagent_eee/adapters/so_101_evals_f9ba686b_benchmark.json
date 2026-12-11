@@ -1,0 +1,82 @@
+{
+  "benchmark_id": "so-101-evals",
+  "evaluation_name": "SO-101-Evals",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "so_101_evals_f9ba686b",
+  "source_id": "so_101_evals_f9ba686b_leaderboard",
+  "source_metadata": {
+    "source_name": "SO-101-Evals",
+    "source_type": "documentation",
+    "source_organization_name": "siddhantray",
+    "source_organization_url": "https://huggingface.co/datasets/siddhantray/SO-101-Evals",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "SO-101-Evals benchmark dataset and evaluation results hosted on Hugging Face.",
+      "source_url": "https://huggingface.co/datasets/siddhantray/SO-101-Evals"
+    }
+  },
+  "source_data": {
+    "dataset_name": "SO-101-Evals",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/siddhantray/SO-101-Evals"
+    ],
+    "additional_details": {
+      "subset": "default"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Evaluation metric accuracy for SO-101-Evals.",
+    "metric_id": "accuracy",
+    "metric_name": "accuracy",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "accuracy": {
+      "evaluation_description": "Evaluation metric accuracy for SO-101-Evals.",
+      "metric_id": "accuracy",
+      "metric_name": "accuracy",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/siddhantray/SO-101-Evals"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}
