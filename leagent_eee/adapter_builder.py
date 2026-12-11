@@ -267,11 +267,14 @@ def build_adapter_from_structured_source(
     local_adapter_dir: Path | None = None,
     timeout_s: int = 60,
     max_explore_steps: int = 8,
+    store: StateStore | None = None,
 ) -> AdapterBuildResult:
     """Explore a structured/HTML source agentically, build a reusable EEE adapter, run it, and validate."""
     cfg = config or LeagentConfig.from_env()
     active_backend = backend or GeminiBackend(cfg)
     schema_ver = get_schema_version()
+    eff_store = store or StateStore(cfg)
+    eff_store.init_repo_layout()
     adapter_key = _make_adapter_key(source_url_or_path, collection)
 
     try:
@@ -420,9 +423,7 @@ def build_adapter_from_structured_source(
                 result.errors = [last_error]
                 continue
 
-            store = StateStore(cfg)
-            store.init_repo_layout()
-            overlay = RegistryOverlay(store)
+            overlay = RegistryOverlay(eff_store)
             entity_registry = Registry(enabled=True, live=not cfg.dry_run)
 
             staged: list[tuple[str, Path]] = []
@@ -435,28 +436,29 @@ def build_adapter_from_structured_source(
                 staged.append((repo_rel, staged_path))
 
             available = frozenset(rel for rel, _ in staged)
-            for repo_rel, staged_path in staged:
-                report = validate_aggregate(
-                    staged_path,
-                    repo_path=repo_rel,
-                    available_files=available,
-                    run_semantic_checks=True,
-                    registry_check=True,
-                    registry_overlay=overlay,
-                    stage_unknown_registry=True,
-                )
-                result.validation_reports.append(
-                    {
-                        'repo_path': repo_rel,
-                        'valid': report.valid,
-                        'errors': report.errors,
-                        'warnings': report.warnings,
-                    }
-                )
-                if report.valid:
-                    result.valid_files.append((repo_rel, staged_path))
-                else:
-                    result.errors.append(f'validation_failed[{repo_rel}]: {report.errors[:3]}')
+            with eff_store.batch(f'Stage registry findings for {adapter_key}'):
+                for repo_rel, staged_path in staged:
+                    report = validate_aggregate(
+                        staged_path,
+                        repo_path=repo_rel,
+                        available_files=available,
+                        run_semantic_checks=True,
+                        registry_check=True,
+                        registry_overlay=overlay,
+                        stage_unknown_registry=True,
+                    )
+                    result.validation_reports.append(
+                        {
+                            'repo_path': repo_rel,
+                            'valid': report.valid,
+                            'errors': report.errors,
+                            'warnings': report.warnings,
+                        }
+                    )
+                    if report.valid:
+                        result.valid_files.append((repo_rel, staged_path))
+                    else:
+                        result.errors.append(f'validation_failed[{repo_rel}]: {report.errors[:3]}')
 
             result.records_count = len(staged)
             if result.valid_files and len(result.valid_files) == len(staged):
@@ -477,32 +479,31 @@ def build_adapter_from_structured_source(
         result.saved_adapter_path = saved_local
 
     if save_to_state:
-        store = StateStore(cfg)
-        store.init_repo_layout()
-        rel_script = f'adapters/{adapter_key}/adapter.py'
-        store.write_text(
-            rel_script,
-            code + '\n',
-            commit_message=f'Save verified adapter {adapter_key}',
-        )
-        result.state_repo_path = rel_script
-        manifest = store.read_json('adapters/manifest.json', default={'version': 1, 'adapters': {}})
-        if not isinstance(manifest, dict):
-            manifest = {'version': 1, 'adapters': {}}
-        manifest.setdefault('adapters', {})[adapter_key] = {
-            'adapter_key': adapter_key,
-            'source_url': source_url_or_path,
-            'resolved_source': resolved_source,
-            'collection': collection,
-            'organization': organization,
-            'script_path': rel_script,
-            'updated_at': datetime.now(timezone.utc).isoformat(),
-        }
-        store.write_json(
-            'adapters/manifest.json',
-            manifest,
-            commit_message=f'Update adapter manifest for {adapter_key}',
-        )
+        with eff_store.batch(f'Save verified adapter {adapter_key}'):
+            rel_script = f'adapters/{adapter_key}/adapter.py'
+            eff_store.write_text(
+                rel_script,
+                code + '\n',
+                commit_message=f'Save verified adapter {adapter_key}',
+            )
+            result.state_repo_path = rel_script
+            manifest = eff_store.read_json('adapters/manifest.json', default={'version': 1, 'adapters': {}})
+            if not isinstance(manifest, dict):
+                manifest = {'version': 1, 'adapters': {}}
+            manifest.setdefault('adapters', {})[adapter_key] = {
+                'adapter_key': adapter_key,
+                'source_url': source_url_or_path,
+                'resolved_source': resolved_source,
+                'collection': collection,
+                'organization': organization,
+                'script_path': rel_script,
+                'updated_at': datetime.now(timezone.utc).isoformat(),
+            }
+            eff_store.write_json(
+                'adapters/manifest.json',
+                manifest,
+                commit_message=f'Update adapter manifest for {adapter_key}',
+            )
 
     if publish_records and result.valid_files and not cfg.dry_run:
         datastore.publish_records(

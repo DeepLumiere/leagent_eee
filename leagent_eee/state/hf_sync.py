@@ -6,9 +6,10 @@ import json
 import logging
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import yaml
 
@@ -328,6 +329,46 @@ class StateStore:
             self.config.local_cache_dir / self.repo_id.replace('/', '__')
         )
         self.local_root.mkdir(parents=True, exist_ok=True)
+        self._batch_depth: int = 0
+        self._batch_dirty: dict[str, Path] = {}
+        self._batch_messages: list[str] = []
+
+    @contextmanager
+    def batch(self, commit_message: str | None = None) -> Iterator[None]:
+        """Defer HF Hub commits until the outermost batch exits, then commit atomically."""
+        self._batch_depth += 1
+        if commit_message:
+            self._batch_messages.append(commit_message)
+        try:
+            yield
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                dirty = dict(self._batch_dirty)
+                msgs = list(self._batch_messages)
+                self._batch_dirty.clear()
+                self._batch_messages.clear()
+                if dirty:
+                    api = self._get_api()
+                    if api is not None:
+                        from huggingface_hub import CommitOperationAdd
+
+                        ops = [
+                            CommitOperationAdd(
+                                path_in_repo=rel_p,
+                                path_or_fileobj=str(local_file),
+                            )
+                            for rel_p, local_file in sorted(dirty.items())
+                            if local_file.is_file()
+                        ]
+                        if ops:
+                            final_msg = msgs[0] if msgs else f'Batch update {len(ops)} state file(s)'
+                            api.create_commit(
+                                operations=ops,
+                                repo_id=self.repo_id,
+                                repo_type='dataset',
+                                commit_message=final_msg,
+                            )
 
     def _get_api(self) -> Any | None:
         if self.api is not None:
@@ -420,6 +461,10 @@ class StateStore:
         if local_file.exists():
             return local_file.read_text(encoding='utf-8')
 
+        if self._batch_depth > 0:
+            self._batch_dirty[rel_path] = local_file
+            return local_file
+
         api = self._get_api()
         if api is not None:
             try:
@@ -462,6 +507,10 @@ class StateStore:
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
+
+        if self._batch_depth > 0:
+            self._batch_dirty[rel_path] = local_file
+            return local_file
 
         api = self._get_api()
         if api is not None:
