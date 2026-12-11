@@ -58,7 +58,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai pypdf rich beautifulsoup4
+          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub google-genai pypdf rich beautifulsoup4 inspect-ai
 
       - name: Run onboarding
         env:

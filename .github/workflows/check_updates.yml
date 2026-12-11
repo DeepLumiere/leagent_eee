@@ -44,7 +44,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub pypdf rich beautifulsoup4
+          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub pypdf rich beautifulsoup4 inspect-ai
 
       - name: Run update checks
         env:
