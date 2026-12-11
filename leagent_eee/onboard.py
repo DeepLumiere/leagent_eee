@@ -1091,7 +1091,6 @@ def onboard_discovered_queue(
                     auto_register_models=auto_register_models,
                     store=eff_store,
                     catalog=eff_catalog,
-                    datastore=eff_datastore,
                 )
                 if res_p.success:
                     report.succeeded += 1
@@ -1145,7 +1144,6 @@ def onboard_discovered_queue(
                     pr_gate=pr_gate,
                     store=eff_store,
                     catalog=eff_catalog,
-                    datastore=eff_datastore,
                 )
                 if res_l.success:
                     report.succeeded += 1
