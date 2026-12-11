@@ -1,0 +1,99 @@
+{
+  "benchmark_id": "poga-pro-2026-ai-benchmarks",
+  "evaluation_name": "POGA PRO 2026 AI Benchmarks",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "poga_pro_2026_ai_benchmarks_5ece2817",
+  "source_id": "poga_pro_2026_ai_benchmarks_5ece2817_leaderboard",
+  "source_metadata": {
+    "source_name": "poga-pro-2026-ai-benchmarks",
+    "source_type": "documentation",
+    "source_organization_name": "Network72",
+    "source_organization_url": "https://huggingface.co/datasets/Network72/poga-pro-2026-ai-benchmarks",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Collection of AI benchmarks evaluating receptionist automation, lead capture, and agentic workflows.",
+      "source_url": "https://huggingface.co/datasets/Network72/poga-pro-2026-ai-benchmarks"
+    }
+  },
+  "source_data": {
+    "dataset_name": "Network72/poga-pro-2026-ai-benchmarks",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/Network72/poga-pro-2026-ai-benchmarks"
+    ],
+    "additional_details": {
+      "subset": "train"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Overall capability and reliability score across 2026 AI receptionist and agentic workflows.",
+    "metric_id": "poga_pro.overall_score",
+    "metric_name": "Overall Score",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "poga_pro.overall_score": {
+      "evaluation_description": "Overall capability and reliability score across 2026 AI receptionist and agentic workflows.",
+      "metric_id": "poga_pro.overall_score",
+      "metric_name": "Overall Score",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "poga_pro.latency_seconds": {
+      "evaluation_description": "Average response time in seconds for receptionist interactions.",
+      "metric_id": "poga_pro.latency_seconds",
+      "metric_name": "Latency Seconds",
+      "metric_kind": "latency",
+      "metric_unit": "s",
+      "metric_parameters": null,
+      "lower_is_better": true,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 60.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/Network72/poga-pro-2026-ai-benchmarks"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 4
+}
