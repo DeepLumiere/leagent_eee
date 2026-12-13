@@ -20,7 +20,9 @@ from leagent_eee.config import LeagentConfig
 from leagent_eee.extract.eee_normalizer import (
     canonicalize_with_entity_registry,
     extract_record_list,
+    is_placeholder_model_name,
     normalize_extracted_record,
+    resolve_evaluator_relationship,
     stage_path_for_record,
 )
 from leagent_eee.models.base import ModelBackend
@@ -187,9 +189,14 @@ def _expand_compact_extraction(
         if not isinstance(row, dict):
             continue
         model_name = str(row.get('model') or row.get('model_name') or '').strip()
-        if not model_name:
+        if not model_name or is_placeholder_model_name(model_name):
             continue
         dev = str(row.get('developer') or '').strip()
+        row_rel = resolve_evaluator_relationship(
+            org_name,
+            dev,
+            explicit_rel=str(row.get('evaluator_relationship') or eval_rel).strip(),
+        )
         harness = str(row.get('harness') or '').strip()
         effort = str(row.get('effort') or row.get('setting') or '').strip()
         row_bench = str(row.get('benchmark') or default_eval_name).strip() or default_eval_name
@@ -259,7 +266,7 @@ def _expand_compact_extraction(
                 'source_name': row_bench,
                 'source_type': 'documentation',
                 'source_organization_name': org_name or 'unspecified',
-                'evaluator_relationship': eval_rel,
+                'evaluator_relationship': row_rel,
                 'additional_details': {
                     **({'benchmark_description': desc} if desc else {}),
                     **({'source_url': source_url} if source_url else {}),
@@ -306,9 +313,9 @@ def scrape_pdf_to_eee(
         'STRICT RULES:\n'
         '1. Return ONLY a compact JSON object with two keys: "benchmark" and "rows" (do NOT repeat schema boilerplate per row).\n'
         '2. In "rows", include EVERY evaluated model/system in the tables/charts (e.g. all 19+ rows, not just the top 1), '
-        'with "model", "developer" (canonical org like "openai", "anthropic", "google", "meta-llama", "Qwen", "deepseek-ai", "xai", "zai", "moonshotai", "minimax", "bytedance", etc.), '
-        'optional "harness" and "effort", and "scores" mapping every table column/metric name to its numeric score.\n'
-        '3. NEVER use placeholder strings or dummy 0.0 scores. Omit non-numeric cells or summary/mean rows.\n'
+        'with "model", "developer" (the actual creator org of that specific model, e.g. "openai", "anthropic", "google", "meta-llama", "Qwen", "deepseek-ai", "xai", "zai", "moonshotai", "minimax", "ByteDance", or "" if unknown — NEVER copy the paper authors\' organization onto third-party models), '
+        'optional "harness", "effort", and "evaluator_relationship" ("first_party" ONLY if the evaluating organization created that model, else "third_party"), and "scores" mapping every table column/metric name to its numeric score.\n'
+        '3. Resolve relative labels like "Ours", "Our method", or "Proposed" to the paper\'s actual named model/method. NEVER output "Ours", "Proposed", "Baseline", "Human", "Average", placeholder strings, or dummy 0.0 scores. Omit unnamed ablation, non-numeric, or summary/mean rows.\n'
         '4. In "benchmark", set "evaluation_name", "source_organization_name", "evaluator_relationship" ("first_party" or "third_party"), '
         '"description", and "metric_configs" keyed by each metric name in "scores" with {metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type, min_score, max_score}.\n'
         f'Schema version target: {schema_ver}.\n'

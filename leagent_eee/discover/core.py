@@ -90,6 +90,22 @@ DEFAULT_DISCOVER_SOURCES: dict[str, Any] = {
             'max_items': 50,
             'config': {'feeds': []},
         },
+        {
+            'source_id': 'curated_web_hubs',
+            'enabled': True,
+            'tier': 1,
+            'timeout_seconds': 30,
+            'max_items': 50,
+            'config': {},
+        },
+        {
+            'source_id': 'github_benchmarks',
+            'enabled': True,
+            'tier': 1,
+            'timeout_seconds': 30,
+            'max_items': 30,
+            'config': {'min_stars': 50},
+        },
     ],
 }
 
@@ -124,6 +140,40 @@ _TRACKING_PARAMS = frozenset(
 )
 _ARXIV_ID_RE = re.compile(r'(\d{4}\.\d{4,5})(?:v\d+)?', re.IGNORECASE)
 _ARXIV_PDF_PATH_RE = re.compile(r'^/pdf/([^/]+?)(?:\.pdf)?/?$', re.IGNORECASE)
+_INLINE_URL_RE = re.compile(r'https?://[^\s<>"\'\)\],;]+', re.IGNORECASE)
+
+
+def extract_project_urls(
+    text: str,
+    extra_urls: list[str] | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Extract non-blocked ``(project_urls, github_urls, hf_urls)`` from paper text/metadata."""
+    raw_urls = list(_INLINE_URL_RE.findall(text or '')) + list(extra_urls or [])
+    project_urls: list[str] = []
+    github_urls: list[str] = []
+    hf_urls: list[str] = []
+    seen: set[str] = set()
+
+    for raw in raw_urls:
+        cleaned = raw.rstrip('.,;:)')
+        canon = canonicalize_url(cleaned)
+        if not canon or canon in seen:
+            continue
+        host = urlsplit(canon).netloc.lower()
+        if _host_matches(host, _BLOCKED_DOMAINS) or _host_matches(host, _LOW_SIGNAL_DOMAINS):
+            continue
+        if host in {'arxiv.org', 'doi.org', 'dx.doi.org', 'creativecommons.org', 'orcid.org'}:
+            continue
+        if canon.startswith('https://huggingface.co/papers/'):
+            continue
+        seen.add(canon)
+        if host == 'github.com':
+            github_urls.append(canon)
+        elif host == 'huggingface.co':
+            hf_urls.append(canon)
+        else:
+            project_urls.append(canon)
+    return project_urls, github_urls, hf_urls
 
 _STRONG_EVAL_TERMS = (
     'benchmark',
@@ -176,6 +226,107 @@ _LOW_SIGNAL_DOMAINS = (
     'youtube.com',
     'youtu.be',
     'reddit.com',
+)
+_BLOCKED_DOMAINS = frozenset(
+    {
+        'pokemon.tv',
+        'twitch.tv',
+        'tiktok.com',
+        'instagram.com',
+        'facebook.com',
+        'pinterest.com',
+        'quora.com',
+        'imdb.com',
+        'fandom.com',
+        'ign.com',
+        'espn.com',
+        'amazon.com',
+        'ebay.com',
+        'etsy.com',
+        'netflix.com',
+        'spotify.com',
+    }
+)
+_OFF_TOPIC_CONCEPT_TERMS = (
+    'pokemon',
+    'pokémon',
+    'anime',
+    'tv show',
+    'movie',
+    'celebrity',
+    'recipe',
+    'horoscope',
+    'casino',
+    'gambling',
+    'betting',
+    'coupon',
+    'shopping',
+    'esports',
+    'fantasy football',
+)
+_AI_CONCEPT_TERMS = (
+    'llm',
+    'llms',
+    'language model',
+    'foundation model',
+    'vlm',
+    'multimodal',
+    'agent',
+    'agents',
+    'agentic',
+    'neural',
+    'transformer',
+    'reasoning',
+    'coding',
+    'robotics',
+    'benchmark',
+    'leaderboard',
+    'evaluation',
+    'eval',
+    'evals',
+    'model',
+    'models',
+    'swe',
+    'kernel',
+    'ai',
+    'ml',
+)
+_BENCHMARK_INTRO_PHRASES = (
+    'we introduce',
+    'we propose',
+    'we present',
+    'we release',
+    'new benchmark',
+    'benchmark suite',
+    'evaluation suite',
+    'open-source benchmark',
+    'dataset and benchmark',
+    'leaderboard',
+)
+_TRUSTED_EVAL_HOSTS = (
+    'huggingface.co',
+    'arxiv.org',
+    'epoch.ai',
+    'github.com',
+    'allenai.org',
+    'labs.scale.com',
+    'scale.com',
+    'surgehq.ai',
+    'together.ai',
+    'cursor.com',
+    'zapier.com',
+    'spylab.ai',
+    'robocurve.org',
+    'datacurve.ai',
+    'runrehearsals.com',
+    'research.nvidia.com',
+    'anthropic.com',
+    'openai.com',
+    'deepmind.google',
+    'vals.ai',
+    'livebench.ai',
+    'lmarena.ai',
+    'crfm.stanford.edu',
 )
 
 
@@ -409,17 +560,38 @@ def fetch_json(
     return json.loads(raw.decode('utf-8'))
 
 
+def _host_matches(host: str, domain_set: frozenset[str] | tuple[str, ...]) -> bool:
+    h = (host or '').lower().strip('.')
+    if not h:
+        return False
+    return any(h == d or h.endswith(f'.{d}') for d in domain_set)
+
+
 def score_candidate(cand: DiscoveredCandidate) -> float:
-    """Deterministic zero-AI heuristic score in ``[0.0, 1.0]``."""
+    """Deterministic zero-AI heuristic score in ``[0.0, 1.0]`` with concept & domain gating."""
+    canon_url = canonicalize_url(cand.url).lower()
+    host = urlsplit(canon_url).netloc if canon_url else ''
+
+    # Hard domain blocklist (e.g. pokemon.tv, entertainment, social/shopping portals)
+    if _host_matches(host, _BLOCKED_DOMAINS):
+        return 0.0
+
+    text = f'{cand.title} {cand.description}'.lower()
+    words = set(re.findall(r'[a-z0-9@_-]+', text))
+
+    # Hard off-topic concept filter unless hosted on a trusted AI eval domain
+    trusted_host = _host_matches(host, _TRUSTED_EVAL_HOSTS)
+    if not trusted_host and any(term in words or term in text for term in _OFF_TOPIC_CONCEPT_TERMS):
+        return 0.0
+
     kind_base = {
         'leaderboard': 0.45,
         'benchmark': 0.40,
         'harness_task': 0.40,
-        'paper': 0.25,
+        'paper': 0.20,
     }.get(cand.kind, 0.30)
     score = kind_base
 
-    canon_url = canonicalize_url(cand.url).lower()
     if 'huggingface.co/datasets/' in canon_url or 'huggingface.co/spaces/' in canon_url:
         score += 0.20
     elif 'epoch.ai/' in canon_url:
@@ -428,17 +600,35 @@ def score_candidate(cand: DiscoveredCandidate) -> float:
         score += 0.15
     elif 'arxiv.org/' in canon_url:
         score += 0.10
+    elif trusted_host:
+        score += 0.20
     elif canon_url:
         score += 0.05
 
-    text = f'{cand.title} {cand.description}'.lower()
-    words = set(re.findall(r'[a-z0-9@_-]+', text))
-
     strong_hits = sum(1 for term in _STRONG_EVAL_TERMS if term in words or term in text)
-    if strong_hits >= 2:
-        score += 0.25
-    elif strong_hits == 1:
-        score += 0.15
+    if cand.kind == 'paper':
+        # Papers need benchmark-introduction / artifact signals, not just mentioning "evaluation"
+        intro_hits = sum(1 for phrase in _BENCHMARK_INTRO_PHRASES if phrase in text)
+        has_artifact = bool(
+            cand.raw_meta.get('project_urls')
+            or cand.raw_meta.get('github_urls')
+            or cand.raw_meta.get('hf_urls')
+            or 'github.com/' in text
+            or 'huggingface.co/' in text
+        )
+        if intro_hits >= 1 and strong_hits >= 1:
+            score += 0.20
+        elif strong_hits >= 2:
+            score += 0.15
+        elif strong_hits == 1:
+            score += 0.05
+        if has_artifact:
+            score += 0.10
+    else:
+        if strong_hits >= 2:
+            score += 0.25
+        elif strong_hits == 1:
+            score += 0.15
 
     sec_hits = sum(1 for term in _SECONDARY_EVAL_TERMS if term in words or term in text)
     score += min(0.10, sec_hits * 0.05)
@@ -446,9 +636,11 @@ def score_candidate(cand: DiscoveredCandidate) -> float:
     if cand.organization.strip():
         score += 0.05
 
-    upvotes = cand.raw_meta.get('upvotes') or cand.raw_meta.get('likes') or 0
+    upvotes = cand.raw_meta.get('upvotes') or cand.raw_meta.get('likes') or cand.raw_meta.get('stars') or 0
     try:
-        if int(upvotes) >= 10:
+        if int(upvotes) >= 15:
+            score += 0.10
+        elif int(upvotes) >= 10:
             score += 0.05
     except (TypeError, ValueError):
         pass
@@ -459,8 +651,13 @@ def score_candidate(cand: DiscoveredCandidate) -> float:
     elif neg_hits == 1:
         score -= 0.25
 
-    if any(dom in canon_url for dom in _LOW_SIGNAL_DOMAINS):
+    if _host_matches(host, _LOW_SIGNAL_DOMAINS):
         score -= 0.20
+
+    # Concept gate: require at least one AI/ML concept signal or trusted eval host to promote
+    has_ai_concept = trusted_host or any(term in words or term in text for term in _AI_CONCEPT_TERMS)
+    if not has_ai_concept:
+        score = min(score, 0.40)
 
     return round(max(0.0, min(1.0, score)), 4)
 

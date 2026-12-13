@@ -29,6 +29,7 @@ from leagent_eee.extract.eee_normalizer import (
     ModelResolver,
     _infer_developer,
     hydrate_thin_score,
+    is_placeholder_model_name,
     quarantine_score,
     stage_path_for_record,
     strip_model_qualifiers,
@@ -234,6 +235,8 @@ def onboard_paper(
     publish: bool = False,
     candidate_id: str | None = None,
     auto_register_models: bool = False,
+    min_published_models: int = 1,
+    max_quarantine_ratio: float | None = None,
     store: StateStore | None = None,
     catalog: CatalogStore | None = None,
     datastore: DatastoreSync | None = None,
@@ -358,6 +361,10 @@ def onboard_paper(
         if '/' in base_name:
             base_name = base_name.split('/', 1)[1].strip() or base_name
 
+        if is_placeholder_model_name(base_name) or is_placeholder_model_name(model_name_raw):
+            errors.append(f'skipped placeholder model name: {model_name_raw!r}')
+            continue
+
         # Prefer catalog / HF Hub / known-prefix resolution over LLM-guessed developer
         prefix_dev = _infer_developer(base_name, None, fallback='')
         canon_res = resolver.resolve(base_name, prefix_dev or None)
@@ -377,8 +384,11 @@ def onboard_paper(
                 model_lookup = model_id_raw or (
                     f'{dev_raw}/{base_name}' if (dev_raw and base_name) else model_name_raw
                 )
+            # Only auto-register when developer is grounded by a known prefix;
+            # unverified models must go to quarantine instead of inheriting the paper org.
             if (
                 auto_register_models
+                and prefix_dev
                 and base_name
                 and dev_raw
                 and dev_raw.lower() not in {'unknown', 'invalid', 'unspecified', 'none', 'n/a'}
@@ -495,6 +505,37 @@ def onboard_paper(
             bench_cards[bid]['last_row_count'] = cnt
             eff_catalog.upsert_benchmark(bench_cards[bid], commit=False)
     eff_catalog.save_all()
+
+    distinct_models = {
+        str((r.get('model_info') or {}).get('id') or '')
+        for r in hydrated_records
+        if isinstance(r, dict)
+    } - {''}
+    total_attempted = len(valid_files) + quarantined_count
+    quarantine_ratio = (quarantined_count / total_attempted) if total_attempted else 1.0
+    quality_gate_failed = False
+    if valid_files and len(distinct_models) < max(1, int(min_published_models)):
+        quality_gate_failed = True
+        errors.append(
+            f'quality_gate_failed: only {len(distinct_models)} distinct resolved model(s), '
+            f'minimum required is {min_published_models}'
+        )
+    elif (
+        valid_files
+        and max_quarantine_ratio is not None
+        and quarantine_ratio > float(max_quarantine_ratio)
+    ):
+        quality_gate_failed = True
+        errors.append(
+            f'quality_gate_failed: quarantine ratio {quarantine_ratio:.2f} exceeds '
+            f'max {max_quarantine_ratio:.2f}'
+        )
+
+    if quality_gate_failed:
+        for _, spath in valid_files:
+            spath.unlink(missing_ok=True)
+        valid_files = []
+        hydrated_records = []
 
     published_count = 0
     if publish and not cfg.dry_run and valid_files:
@@ -1053,6 +1094,7 @@ def onboard_discovered_queue(
 
     eligible.sort(
         key=lambda c: (
+            0 if _is_paper_candidate(c) else 1,
             float(c.get('stageB_score') or c.get('score') or 0.0),
             float(c.get('stageA_score') or 0.0),
             int(c.get('upvotes') or 0) + int(c.get('stars') or 0),
@@ -1093,6 +1135,8 @@ def onboard_discovered_queue(
                         backend=backend,
                         publish=publish,
                         auto_register_models=auto_register_models,
+                        min_published_models=2,
+                        max_quarantine_ratio=0.6,
                         store=eff_store,
                         catalog=eff_catalog,
                     )

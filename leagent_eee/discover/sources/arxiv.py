@@ -11,6 +11,7 @@ from leagent_eee.discover.core import (
     DiscoveredCandidate,
     ReaderOutput,
     coerce_timeout,
+    extract_project_urls,
     fetch_text,
     register_reader,
 )
@@ -105,6 +106,7 @@ def read_arxiv(
             if cat_el.attrib.get('term')
         ]
 
+        proj_urls, gh_urls, hf_urls = extract_project_urls(summary)
         candidates.append(
             DiscoveredCandidate(
                 source_id='arxiv',
@@ -119,9 +121,26 @@ def read_arxiv(
                     'arxiv_id': arxiv_id,
                     'authors': authors,
                     'categories': cats,
+                    **({'project_urls': proj_urls} if proj_urls else {}),
+                    **({'github_urls': gh_urls} if gh_urls else {}),
+                    **({'hf_urls': hf_urls} if hf_urls else {}),
                 },
             )
         )
+        for purl in proj_urls[:2]:
+            candidates.append(
+                DiscoveredCandidate(
+                    source_id='arxiv',
+                    external_id=f'{arxiv_id}:proj:{purl}',
+                    kind='leaderboard' if ('leaderboard' in purl.lower() or 'leaderboard' in summary.lower()) else 'benchmark',
+                    title=f'{title} (Project Site)',
+                    url=purl,
+                    organization='',
+                    description=summary,
+                    published_at=published,
+                    raw_meta={'arxiv_id': arxiv_id, 'from_paper': paper_url},
+                )
+            )
 
     return ReaderOutput(
         candidates=candidates,

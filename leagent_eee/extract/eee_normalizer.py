@@ -62,8 +62,7 @@ _KNOWN_DEV_PREFIXES: tuple[tuple[str, str], ...] = (
     ('chatglm', 'zai-org'),
     ('minimax', 'MiniMaxAI'),
     ('doubao', 'ByteDance-Seed'),
-    ('ouro-', 'ByteDance'),
-    ('ouro_', 'ByteDance'),
+    ('ouro', 'ByteDance'),
     ('olmo', 'allenai'),
     ('nemotron', 'nvidia'),
     ('yi-', '01-ai'),
@@ -179,6 +178,120 @@ def _score_bounds(score: float) -> tuple[float | str, float | str]:
 
 _TRAILING_PAREN_RE = re.compile(r'^(?P<base>.+?)\s*\((?P<qual>[^()]+)\)\s*$')
 _HF_MODEL_CACHE: dict[str, tuple[str, str] | None] = {}
+
+_PLACEHOLDER_MODEL_EXACT: frozenset[str] = frozenset(
+    {
+        'ours',
+        'our',
+        'our model',
+        'our method',
+        'our approach',
+        'our system',
+        'proposed',
+        'proposed method',
+        'proposed model',
+        'this paper',
+        'this work',
+        'baseline',
+        'baselines',
+        'human',
+        'human baseline',
+        'human performance',
+        'average',
+        'avg',
+        'mean',
+        'overall',
+        'random',
+        'chance',
+        'oracle',
+        'upper bound',
+        'lower bound',
+        'teacher',
+        'student',
+        'sota',
+        'best',
+        'extracted_model',
+        'unknown',
+        'unspecified',
+        'none',
+        'null',
+        'n/a',
+        'na',
+        'tbd',
+        'model',
+        'model a',
+        'model b',
+        'system a',
+        'system b',
+    }
+)
+_PLACEHOLDER_MODEL_PREFIXES: tuple[str, ...] = (
+    'ours ',
+    'ours+',
+    'ours-',
+    'ours_',
+    'our ',
+    'w/o ',
+    'without ',
+    'ablation',
+    'proposed ',
+)
+
+
+def is_placeholder_model_name(raw: str | None) -> bool:
+    """Return True if ``raw`` is a relative/generic table label like ``Ours`` or ``Baseline``."""
+    text = str(raw or '').strip()
+    if not text:
+        return True
+    full_lower = re.sub(r'\s+', ' ', text).lower()
+    if any(full_lower.startswith(pref) for pref in _PLACEHOLDER_MODEL_PREFIXES):
+        return True
+    if '/' in text:
+        text = text.rsplit('/', 1)[-1].strip()
+    base, _ = strip_model_qualifiers(text)
+    cleaned = re.sub(r'\s+', ' ', (base or text).strip()).lower()
+    if not cleaned:
+        return True
+    if cleaned in _PLACEHOLDER_MODEL_EXACT:
+        return True
+    return any(cleaned.startswith(pref) for pref in _PLACEHOLDER_MODEL_PREFIXES)
+
+
+def resolve_evaluator_relationship(
+    source_org: str | None,
+    model_developer: str | None,
+    *,
+    explicit_rel: str | None = None,
+    catalog: CatalogStore | None = None,
+) -> str:
+    """Derive ``first_party`` vs ``third_party`` from evaluating org and model developer."""
+    generic = {'', 'unknown', 'unspecified', 'none', 'n/a', 'leagent_eee'}
+    src_raw = str(source_org or '').strip()
+    dev_raw = str(model_developer or '').strip()
+
+    src_canon = (
+        (catalog.resolve_organization(src_raw) or src_raw)
+        if catalog is not None and src_raw
+        else src_raw
+    )
+    dev_canon = (
+        (catalog.resolve_organization(dev_raw) or dev_raw)
+        if catalog is not None and dev_raw
+        else dev_raw
+    )
+
+    src_norm = re.sub(r'[^a-z0-9]+', '', src_canon.lower())
+    dev_norm = re.sub(r'[^a-z0-9]+', '', dev_canon.lower())
+
+    if src_canon.lower() not in generic and dev_canon.lower() not in generic and src_norm and dev_norm:
+        if src_norm == dev_norm:
+            return 'first_party'
+        return 'third_party'
+
+    exp = str(explicit_rel or '').strip().lower()
+    if exp in _VALID_EVAL_RELS:
+        return exp
+    return 'third_party'
 
 
 def strip_model_qualifiers(raw: str) -> tuple[str, str]:
@@ -1460,6 +1573,18 @@ def hydrate_thin_score(
         or thin_score.get('model_name')
         or ''
     ).strip()
+    if is_placeholder_model_name(model_raw):
+        return HydrationResult(
+            hydrated=False,
+            record=None,
+            quarantine_entry=_build_quarantine_entry(
+                thin_score,
+                reason='placeholder_model_name',
+                source_url=eff_source_url,
+                adapter_key=eff_adapter_key,
+            ),
+            reason='placeholder_model_name',
+        )
     developer_raw = thin_score.get('developer_raw')
     m_res = eff_resolver.resolve(
         model_raw,
@@ -1562,8 +1687,12 @@ def hydrate_thin_score(
         sm['source_type'] = 'documentation'
     if not str(sm.get('source_organization_name') or '').strip():
         sm['source_organization_name'] = _org_from_url(eff_source_url)
-    if sm.get('evaluator_relationship') not in _VALID_EVAL_RELS:
-        sm['evaluator_relationship'] = 'third_party'
+    sm['evaluator_relationship'] = resolve_evaluator_relationship(
+        sm.get('source_organization_name'),
+        developer,
+        explicit_rel=sm.get('evaluator_relationship'),
+        catalog=catalog,
+    )
     sm['additional_details'] = _stringify_details(sm.get('additional_details'))
 
     # source_data

@@ -355,6 +355,50 @@ def _extract_html_tables(html: str) -> list[list[list[str]]]:
     return parser.tables
 
 
+def _render_spa_with_playwright(
+    url: str,
+    *,
+    timeout_ms: int = 20_000,
+) -> tuple[str, list[tuple[str, str]]]:
+    """Best-effort headless Chromium fallback for JS-rendered SPA leaderboards.
+
+    Returns ``(rendered_html, [(api_url, json_text), ...])``.
+    Returns ``('', [])`` if Playwright is not installed or rendering fails.
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return '', []
+
+    captured_json: list[tuple[str, str]] = []
+    rendered_html = ''
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(user_agent=DEFAULT_USER_AGENT)
+
+                def _on_response(resp: Any) -> None:
+                    try:
+                        ct = (resp.headers or {}).get('content-type', '').lower()
+                        if 'json' not in ct:
+                            return
+                        body = resp.text()
+                        if body and len(body) <= 500_000:
+                            captured_json.append((resp.url, body))
+                    except Exception:
+                        pass
+
+                page.on('response', _on_response)
+                page.goto(url, wait_until='networkidle', timeout=timeout_ms)
+                rendered_html = page.content()
+            finally:
+                browser.close()
+    except Exception:
+        return rendered_html, captured_json
+    return rendered_html, captured_json
+
+
 def discover_leaderboard_structure(
     source_url_or_path: str,
     *,
@@ -456,5 +500,27 @@ def discover_leaderboard_structure(
             if full_api not in seen_data:
                 seen_data.add(full_api)
                 discovery.data_urls.append(full_api)
+
+    # Tier 2 fallback: JS-rendered SPA leaderboards when static HTML yields no structured data
+    if (
+        fetcher is None
+        and not discovery.html_tables
+        and not discovery.div_rows
+        and not discovery.embedded_json_samples
+        and not discovery.data_urls
+    ):
+        rendered_html, api_payloads = _render_spa_with_playwright(target)
+        if rendered_html:
+            discovery.pages_html[target] = rendered_html
+            discovery.preview_text = _extract_body_html_snippet(rendered_html)
+            raw_tables, infos = _extract_tables_with_headings(rendered_html, target, start_index=0)
+            discovery.html_tables.extend(raw_tables)
+            discovery.tables_info.extend(infos)
+            discovery.div_rows.extend(_extract_div_leaderboard_rows(rendered_html))
+        for api_url, body in api_payloads:
+            if api_url not in seen_data:
+                seen_data.add(api_url)
+                discovery.data_urls.append(api_url)
+            discovery.embedded_json_samples.append(body[:4000])
 
     return discovery

@@ -8,6 +8,7 @@ from leagent_eee.discover.core import (
     DiscoveredCandidate,
     ReaderOutput,
     coerce_timeout,
+    extract_project_urls,
     fetch_json,
     register_reader,
 )
@@ -77,6 +78,18 @@ def read_hf_daily_papers(
             if isinstance(a, dict) and a.get('name')
         ]
 
+        extra_urls = [
+            str(u).strip()
+            for u in (
+                paper.get('projectPage'),
+                entry.get('projectPage'),
+                paper.get('githubRepo'),
+                entry.get('githubRepo'),
+            )
+            if isinstance(u, str) and u.strip()
+        ]
+        proj_urls, gh_urls, hf_urls = extract_project_urls(summary, extra_urls=extra_urls)
+
         candidates.append(
             DiscoveredCandidate(
                 source_id='hf_daily_papers',
@@ -92,9 +105,30 @@ def read_hf_daily_papers(
                     'upvotes': upvotes or 0,
                     'authors': authors,
                     'hf_url': f'https://huggingface.co/papers/{arxiv_id}',
+                    **({'project_urls': proj_urls} if proj_urls else {}),
+                    **({'github_urls': gh_urls} if gh_urls else {}),
+                    **({'hf_urls': hf_urls} if hf_urls else {}),
                 },
             )
         )
+        for purl in proj_urls[:2]:
+            candidates.append(
+                DiscoveredCandidate(
+                    source_id='hf_daily_papers',
+                    external_id=f'{arxiv_id}:proj:{purl}',
+                    kind='leaderboard' if ('leaderboard' in purl.lower() or 'leaderboard' in summary.lower()) else 'benchmark',
+                    title=f'{title} (Project Site)',
+                    url=purl,
+                    organization=org,
+                    description=summary,
+                    published_at=published_at,
+                    raw_meta={
+                        'arxiv_id': arxiv_id,
+                        'upvotes': upvotes or 0,
+                        'from_paper': paper_url,
+                    },
+                )
+            )
 
     return ReaderOutput(
         candidates=candidates,
