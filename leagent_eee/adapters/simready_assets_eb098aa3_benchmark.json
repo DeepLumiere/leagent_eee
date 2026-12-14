@@ -1,0 +1,82 @@
+{
+  "benchmark_id": "simready-assets",
+  "evaluation_name": "SimReady Assets Validation",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "simready_assets_eb098aa3",
+  "source_id": "simready_assets_eb098aa3_leaderboard",
+  "source_metadata": {
+    "source_name": "simready-assets",
+    "source_type": "documentation",
+    "source_organization_name": "physicl",
+    "source_organization_url": "https://huggingface.co/datasets/physicl/simready-assets",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "SimReady assets dataset containing articulated 3D models with physical properties, colliders, and joints for robotics simulation.",
+      "source_url": "https://huggingface.co/datasets/physicl/simready-assets"
+    }
+  },
+  "source_data": {
+    "dataset_name": "simready-assets",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/physicl/simready-assets"
+    ],
+    "additional_details": {
+      "subset": "train"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Proportion of 3D assets that pass SimReady validation profiles.",
+    "metric_id": "accuracy",
+    "metric_name": "SimReady Valid Rate",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "accuracy": {
+      "evaluation_description": "Proportion of 3D assets that pass benchmark requirements.",
+      "metric_id": "accuracy",
+      "metric_name": "Benchmark Passed Rate",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/physicl/simready-assets"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}

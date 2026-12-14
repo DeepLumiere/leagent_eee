@@ -1,0 +1,82 @@
+{
+  "benchmark_id": "solver-market-agentic-database",
+  "evaluation_name": "solver-market-agentic-database",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "solver_market_agentic_database_99864eeb",
+  "source_id": "solver_market_agentic_database_99864eeb_leaderboard",
+  "source_metadata": {
+    "source_name": "solver-market-agentic-database",
+    "source_type": "documentation",
+    "source_organization_name": "moletteremi",
+    "source_organization_url": "https://huggingface.co/datasets/moletteremi/solver-market-agentic-database",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Solver Market Agentic Database containing matrices, expert configurations, and agentic solver campaign run results such as solve time and Krylov iterations.",
+      "source_url": "https://huggingface.co/datasets/moletteremi/solver-market-agentic-database"
+    }
+  },
+  "source_data": {
+    "dataset_name": "solver-market-agentic-database",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/moletteremi/solver-market-agentic-database"
+    ],
+    "additional_details": {
+      "subset": "results"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Median solve time on GPU in milliseconds",
+    "metric_id": "solver_market.solve_time",
+    "metric_name": "Median Solve Time (ms)",
+    "metric_kind": "latency",
+    "metric_unit": "ms",
+    "metric_parameters": null,
+    "lower_is_better": true,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": "Infinity",
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "solver_market.solve_time": {
+      "evaluation_description": "Median solve time on GPU in milliseconds",
+      "metric_id": "solver_market.solve_time",
+      "metric_name": "Median Solve Time (ms)",
+      "metric_kind": "latency",
+      "metric_unit": "ms",
+      "metric_parameters": null,
+      "lower_is_better": true,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": "Infinity",
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/moletteremi/solver-market-agentic-database"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}

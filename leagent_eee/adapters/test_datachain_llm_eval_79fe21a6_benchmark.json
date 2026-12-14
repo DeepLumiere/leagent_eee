@@ -1,0 +1,82 @@
+{
+  "benchmark_id": "test-datachain-llm-eval",
+  "evaluation_name": "test-datachain-llm-eval",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "test_datachain_llm_eval_79fe21a6",
+  "source_id": "test_datachain_llm_eval_79fe21a6_leaderboard",
+  "source_metadata": {
+    "source_name": "test-datachain-llm-eval",
+    "source_type": "documentation",
+    "source_organization_name": "dvcorg",
+    "source_organization_url": "https://huggingface.co/datasets/dvcorg/test-datachain-llm-eval",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Evaluation dataset assessing LLM bot responses and interaction success across user inputs.",
+      "source_url": "https://huggingface.co/datasets/dvcorg/test-datachain-llm-eval"
+    }
+  },
+  "source_data": {
+    "dataset_name": "test-datachain-llm-eval",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/dvcorg/test-datachain-llm-eval"
+    ],
+    "additional_details": {
+      "subset": "train"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Proportion of successful bot responses evaluated against user input criteria.",
+    "metric_id": "test-datachain-llm-eval.success_rate",
+    "metric_name": "Success Rate",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "test-datachain-llm-eval.success_rate": {
+      "evaluation_description": "Proportion of successful bot responses evaluated against user input criteria.",
+      "metric_id": "test-datachain-llm-eval.success_rate",
+      "metric_name": "Success Rate",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "datachain",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/dvcorg/test-datachain-llm-eval"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}

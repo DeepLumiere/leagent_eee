@@ -1,0 +1,83 @@
+{
+  "benchmark_id": "rebindeval-h100x-results-20261128",
+  "evaluation_name": "rebindeval-h100x-results-20261128",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "rebindeval_h100x_results_2026112_ffdb83ed",
+  "source_id": "rebindeval_h100x_results_2026112_ffdb83ed_leaderboard",
+  "source_metadata": {
+    "source_name": "rebindeval-h100x-results-20261128",
+    "source_type": "documentation",
+    "source_organization_name": "WUrbane",
+    "source_organization_url": "https://huggingface.co/datasets/WUrbane/rebindeval-h100x-results-20261128",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Evaluation results and components for H100x benchmark suites from WUrbane rebindeval.",
+      "source_url": "https://huggingface.co/datasets/WUrbane/rebindeval-h100x-results-20261128"
+    }
+  },
+  "source_data": {
+    "dataset_name": "rebindeval-h100x-results-20261128",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/WUrbane/rebindeval-h100x-results-20261128"
+    ],
+    "additional_details": {
+      "package": "rebindeval_summary",
+      "site": "h100x"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "File count and artifacts inventory count for the model package.",
+    "metric_id": "file_count",
+    "metric_name": "File Count",
+    "metric_kind": "accuracy",
+    "metric_unit": "count",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 10000.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "file_count": {
+      "evaluation_description": "File count and artifacts inventory count for the model package.",
+      "metric_id": "file_count",
+      "metric_name": "File Count",
+      "metric_kind": "accuracy",
+      "metric_unit": "count",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 10000.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/WUrbane/rebindeval-h100x-results-20261128"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}

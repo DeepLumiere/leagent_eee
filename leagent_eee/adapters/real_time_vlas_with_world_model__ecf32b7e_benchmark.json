@@ -1,0 +1,99 @@
+{
+  "benchmark_id": "real-time-vlas-with-world-model-foresight-project-site",
+  "evaluation_name": "Real-Time VLAs with World Model Foresight",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "real_time_vlas_with_world_model__ecf32b7e",
+  "source_id": "real_time_vlas_with_world_model__ecf32b7e_leaderboard",
+  "source_metadata": {
+    "source_name": "Real-Time VLAs with World Model Foresight",
+    "source_type": "documentation",
+    "source_organization_name": "WM4VLA",
+    "source_organization_url": "https://wm4vla.github.io",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Real-Time VLAs with World Model Foresight benchmark and ablation evaluations.",
+      "source_url": "https://wm4vla.github.io"
+    }
+  },
+  "source_data": {
+    "dataset_name": "Raw paper tables",
+    "source_type": "url",
+    "url": [
+      "https://wm4vla.github.io"
+    ],
+    "additional_details": {
+      "subset": "Raw paper tables"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Metric Paired improvement (pp) from table Raw paper tables",
+    "metric_id": "wm4vla.paired_improvement_pp_",
+    "metric_name": "Paired improvement (pp)",
+    "metric_kind": "continuous",
+    "metric_unit": "points",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 100.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "wm4vla.paired_improvement_pp_": {
+      "evaluation_description": "Metric Paired improvement (pp) from table Raw paper tables",
+      "metric_id": "wm4vla.paired_improvement_pp_",
+      "metric_name": "Paired improvement (pp)",
+      "metric_kind": "continuous",
+      "metric_unit": "points",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "wm4vla.p": {
+      "evaluation_description": "Metric p from table Raw paper tables",
+      "metric_id": "wm4vla.p",
+      "metric_name": "p",
+      "metric_kind": "continuous",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://wm4vla.github.io"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 28
+}

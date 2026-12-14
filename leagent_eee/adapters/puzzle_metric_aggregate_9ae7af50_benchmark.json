@@ -1,0 +1,99 @@
+{
+  "benchmark_id": "puzzle_metric_aggregate",
+  "evaluation_name": "puzzle_metric_aggregate",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "puzzle_metric_aggregate_9ae7af50",
+  "source_id": "puzzle_metric_aggregate_9ae7af50_leaderboard",
+  "source_metadata": {
+    "source_name": "puzzle_metric_aggregate",
+    "source_type": "documentation",
+    "source_organization_name": "FarbodAM",
+    "source_organization_url": "https://huggingface.co/datasets/FarbodAM/puzzle_metric_aggregate",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Aggregate puzzle metric evaluation dataset measuring policy checkpoints and button press percentages across configurations.",
+      "source_url": "https://huggingface.co/datasets/FarbodAM/puzzle_metric_aggregate"
+    }
+  },
+  "source_data": {
+    "dataset_name": "puzzle_metric_aggregate",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/FarbodAM/puzzle_metric_aggregate"
+    ],
+    "additional_details": {
+      "subset": "train"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Mean skill press percentage across puzzle configurations",
+    "metric_id": "puzzle_metric_aggregate.mean_skill_press_percent",
+    "metric_name": "Mean Skill Press Percent",
+    "metric_kind": "accuracy",
+    "metric_unit": "percent",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 100.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "puzzle_metric_aggregate.mean_skill_press_percent": {
+      "evaluation_description": "Mean skill press percentage across puzzle configurations",
+      "metric_id": "puzzle_metric_aggregate.mean_skill_press_percent",
+      "metric_name": "Mean Skill Press Percent",
+      "metric_kind": "accuracy",
+      "metric_unit": "percent",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "puzzle_metric_aggregate.all_nine_configuration_percent": {
+      "evaluation_description": "Percentage of configurations with all nine buttons successfully pressed",
+      "metric_id": "puzzle_metric_aggregate.all_nine_configuration_percent",
+      "metric_name": "All Nine Configuration Percent",
+      "metric_kind": "accuracy",
+      "metric_unit": "percent",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/FarbodAM/puzzle_metric_aggregate"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}

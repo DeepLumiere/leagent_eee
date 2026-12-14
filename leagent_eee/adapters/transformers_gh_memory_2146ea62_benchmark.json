@@ -1,0 +1,82 @@
+{
+  "benchmark_id": "transformers-gh-memory",
+  "evaluation_name": "transformers-gh-memory",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "transformers_gh_memory_2146ea62",
+  "source_id": "transformers_gh_memory_2146ea62_leaderboard",
+  "source_metadata": {
+    "source_name": "transformers-gh-memory",
+    "source_type": "documentation",
+    "source_organization_name": "dacorvo",
+    "source_organization_url": "https://huggingface.co/datasets/dacorvo/transformers-gh-memory",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Memory and discussion threads dataset from Hugging Face transformers GitHub repository containing issues, PRs, comments, and reviews.",
+      "source_url": "https://huggingface.co/datasets/dacorvo/transformers-gh-memory"
+    }
+  },
+  "source_data": {
+    "dataset_name": "transformers-gh-memory",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/dacorvo/transformers-gh-memory"
+    ],
+    "additional_details": {
+      "subset": "provenance"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Total number of chunks indexed in the transformers GitHub memory dataset.",
+    "metric_id": "transformers_gh_memory.chunks",
+    "metric_name": "Chunks Count",
+    "metric_kind": "accuracy",
+    "metric_unit": "count",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1000000000000.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "transformers_gh_memory.chunks": {
+      "evaluation_description": "Total number of chunks indexed in the transformers GitHub memory dataset.",
+      "metric_id": "transformers_gh_memory.chunks",
+      "metric_name": "Chunks Count",
+      "metric_kind": "accuracy",
+      "metric_unit": "count",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1000000000000.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/dacorvo/transformers-gh-memory"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}
