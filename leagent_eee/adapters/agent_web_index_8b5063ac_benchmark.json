@@ -1,0 +1,86 @@
+{
+  "benchmark_id": "agent-web-index",
+  "evaluation_name": "agent-web-index",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "agent_web_index_8b5063ac",
+  "source_id": "agent_web_index_8b5063ac_leaderboard",
+  "source_metadata": {
+    "source_name": "Agent Web Index",
+    "source_type": "documentation",
+    "source_organization_name": "DeusHorizon",
+    "source_organization_url": "https://huggingface.co/datasets/DeusHorizon/agent-web-index",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Measures website accessibility, structured data presence, and crawler policy handling for web agents.",
+      "source_url": "https://huggingface.co/datasets/DeusHorizon/agent-web-index"
+    }
+  },
+  "source_data": {
+    "dataset_name": "agent-web-index",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/DeusHorizon/agent-web-index"
+    ],
+    "additional_details": {
+      "subset": "crawler_accessibility"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Proportion of domains successfully served to amazonbot without blocking.",
+    "metric_id": "served_rate",
+    "metric_name": "Served Rate",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {
+      "domains_measured": "45,133"
+    }
+  },
+  "metrics": {
+    "served_rate": {
+      "evaluation_description": "Proportion of domains successfully served to amazonbot without blocking.",
+      "metric_id": "served_rate",
+      "metric_name": "Served Rate",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {
+        "domains_measured": "45,133"
+      }
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/DeusHorizon/agent-web-index"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 8
+}

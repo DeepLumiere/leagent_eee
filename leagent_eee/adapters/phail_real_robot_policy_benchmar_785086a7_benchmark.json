@@ -1,0 +1,83 @@
+{
+  "benchmark_id": "phail-real-robot-policy-benchmarking-from-first-principles-project-site",
+  "evaluation_name": "Best generalist policy",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "phail_real_robot_policy_benchmar_785086a7",
+  "source_id": "phail_real_robot_policy_benchmar_785086a7_leaderboard",
+  "source_metadata": {
+    "source_name": "PhAIL: Real-Robot Policy Benchmarking",
+    "source_type": "documentation",
+    "source_organization_name": "Positronic Robotics",
+    "source_organization_url": "https://phail.ai",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Generalist robotic policies benchmarked on DROID hardware.",
+      "source_url": "https://phail.ai/benchmark/droid"
+    }
+  },
+  "source_data": {
+    "dataset_name": "Best generalist policy",
+    "source_type": "url",
+    "url": [
+      "https://phail.ai/benchmark/droid"
+    ],
+    "additional_details": {
+      "subset": "droid",
+      "table_row_index": "0"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Generalist robotic policies benchmarked on DROID hardware.",
+    "metric_id": "accuracy",
+    "metric_name": "Success Rate",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "accuracy": {
+      "evaluation_description": "Generalist robotic policies benchmarked on DROID hardware.",
+      "metric_id": "accuracy",
+      "metric_name": "Success Rate",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://phail.ai"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 6
+}

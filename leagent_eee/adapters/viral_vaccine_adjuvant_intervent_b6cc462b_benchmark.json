@@ -1,0 +1,100 @@
+{
+  "benchmark_id": "viral-vaccine-adjuvant-intervention-and-immunogenicity-causal-reasoning-dataset",
+  "evaluation_name": "Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "viral_vaccine_adjuvant_intervent_b6cc462b",
+  "source_id": "viral_vaccine_adjuvant_intervent_b6cc462b_leaderboard",
+  "source_metadata": {
+    "source_name": "Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset",
+    "source_type": "documentation",
+    "source_organization_name": "healthcare-biomedical-ai",
+    "source_organization_url": "https://huggingface.co/datasets/healthcare-biomedical-ai/Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Viral Vaccine Adjuvant Intervention and Immunogenicity Causal Reasoning Dataset evaluating biomedical and immunological causal reasoning regarding vaccine formulations.",
+      "source_url": "https://huggingface.co/datasets/healthcare-biomedical-ai/Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset"
+    }
+  },
+  "source_data": {
+    "dataset_name": "Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset",
+    "source_type": "url",
+    "url": [
+      "https://huggingface.co/datasets/healthcare-biomedical-ai/Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset"
+    ],
+    "additional_details": {
+      "subset": "main",
+      "sample_index": "0"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Causal reasoning accuracy and mechanism prediction correctness for viral vaccine adjuvant interventions.",
+    "metric_id": "viral_adjuvant_reasoning.accuracy",
+    "metric_name": "Causal Reasoning Accuracy",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "viral_adjuvant_reasoning.accuracy": {
+      "evaluation_description": "Causal reasoning accuracy and mechanism prediction correctness for viral vaccine adjuvant interventions.",
+      "metric_id": "viral_adjuvant_reasoning.accuracy",
+      "metric_name": "Causal Reasoning Accuracy",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "viral_adjuvant_reasoning.overall": {
+      "evaluation_description": "Overall mean causal reasoning accuracy across all viral vaccine adjuvant intervention records.",
+      "metric_id": "viral_adjuvant_reasoning.overall",
+      "metric_name": "Overall Accuracy",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://huggingface.co/datasets/healthcare-biomedical-ai/Viral-Vaccine-Adjuvant-Intervention-and-Immunogenicity-Causal-Reasoning-Dataset"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 4
+}
