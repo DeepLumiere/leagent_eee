@@ -106,6 +106,30 @@ DEFAULT_DISCOVER_SOURCES: dict[str, Any] = {
             'max_items': 30,
             'config': {'min_stars': 50},
         },
+        {
+            'source_id': 'openreview_benchmarks',
+            'enabled': True,
+            'tier': 1,
+            'timeout_seconds': 30,
+            'max_items': 50,
+            'config': {'limit': 30},
+        },
+        {
+            'source_id': 'eval_frameworks',
+            'enabled': True,
+            'tier': 1,
+            'timeout_seconds': 30,
+            'max_items': 50,
+            'config': {'max_per_repo': 40},
+        },
+        {
+            'source_id': 'awesome_eval_lists',
+            'enabled': True,
+            'tier': 1,
+            'timeout_seconds': 30,
+            'max_items': 40,
+            'config': {'max_per_list': 25},
+        },
     ],
 }
 
@@ -327,7 +351,52 @@ _TRUSTED_EVAL_HOSTS = (
     'livebench.ai',
     'lmarena.ai',
     'crfm.stanford.edu',
+    'opencompass.org.cn',
+    'evalplus.github.io',
+    'livecodebench.github.io',
+    'vellum.ai',
+    'os-world.github.io',
+    'matharena.ai',
+    'video-mme.github.io',
+    'scalingintelligence.stanford.edu',
+    'grayswan.ai',
+    'mlcommons.org',
+    'openreview.net',
 )
+
+_BUILTIN_ADAPTER_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ('epoch_ai', ('epoch.ai/data/',)),
+    ('livebench', ('livebench.ai',)),
+    ('helm', ('crfm.stanford.edu/helm',)),
+    ('hfopenllm_v2', ('huggingface.co/spaces/open-llm-leaderboard',)),
+    ('arc_agi', ('arcprize.org',)),
+    ('bfcl', ('gorilla.cs.berkeley.edu/leaderboard',)),
+    ('aider_polyglot', ('aider.chat/docs/leaderboards',)),
+    ('artificial_analysis', ('artificialanalysis.ai',)),
+    ('vals_ai', ('vals.ai',)),
+    ('hal', ('hal.cs.princeton.edu',)),
+    ('swe_bench_verified', ('swebench.com',)),
+    ('vectara_hallucination_leaderboard', ('huggingface.co/spaces/vectara/leaderboard',)),
+    ('rewardbench', ('huggingface.co/spaces/allenai/reward-bench',)),
+    ('open_medical_llm', ('huggingface.co/spaces/openlifescienceai/open_medical_llm_leaderboard',)),
+)
+
+
+def is_covered_by_builtin_adapter(
+    url: str,
+    *,
+    known_source_urls: set[str] | None = None,
+) -> str:
+    """Return adapter key or ``known_source`` if ``url`` is already covered."""
+    canon = canonicalize_url(url).lower()
+    if not canon:
+        return ''
+    for adapter_key, needles in _BUILTIN_ADAPTER_PATTERNS:
+        if any(needle in canon for needle in needles):
+            return f'already_covered_by_adapter:{adapter_key}'
+    if known_source_urls and canon in known_source_urls:
+        return 'known_source'
+    return ''
 
 
 def canonicalize_url(url: str) -> str:
@@ -567,22 +636,100 @@ def _host_matches(host: str, domain_set: frozenset[str] | tuple[str, ...]) -> bo
     return any(h == d or h.endswith(f'.{d}') for d in domain_set)
 
 
-def score_candidate(cand: DiscoveredCandidate) -> float:
+def is_off_topic_or_blocked(
+    url: str,
+    title: str = '',
+    description: str = '',
+) -> str:
+    """Return a non-empty rejection reason if ``url``/text is blocked or off-topic."""
+    canon_url = canonicalize_url(url).lower()
+    host = urlsplit(canon_url).netloc if canon_url else ''
+    if _host_matches(host, _BLOCKED_DOMAINS):
+        return 'blocked_domain'
+
+    text = f'{title} {description}'.lower()
+    words = set(re.findall(r'[a-z0-9@_-]+', text))
+    trusted_host = _host_matches(host, _TRUSTED_EVAL_HOSTS)
+    if not trusted_host and any(term in words or term in text for term in _OFF_TOPIC_CONCEPT_TERMS):
+        return 'off_topic_concept'
+    return ''
+
+
+def compute_domain_yield_adjustments(reviewed_state: dict[str, Any] | None) -> dict[str, float]:
+    """Compute per-host score adjustments from historical review outcomes."""
+    items = (reviewed_state or {}).get('items') or {}
+    if not isinstance(items, dict):
+        return {}
+    counts: dict[str, list[int]] = {}  # host -> [accepted, rejected]
+    for entry in items.values():
+        if not isinstance(entry, dict):
+            continue
+        raw_url = str(entry.get('canonical_url') or entry.get('url') or '').strip()
+        if not raw_url:
+            continue
+        host = urlsplit(canonicalize_url(raw_url)).netloc.lower()
+        if not host:
+            continue
+        decision = str(entry.get('decision') or '').strip().lower()
+        bucket = counts.setdefault(host, [0, 0])
+        if decision in {'accepted', 'approved', 'published'}:
+            bucket[0] += 1
+        elif decision in {'rejected', 'declined'}:
+            bucket[1] += 1
+
+    adjustments: dict[str, float] = {}
+    for host, (acc, rej) in counts.items():
+        total = acc + rej
+        if total < 3:
+            continue
+        acc_rate = acc / total
+        rej_rate = rej / total
+        if acc_rate >= 0.6:
+            adjustments[host] = round(min(0.12, 0.06 + 0.06 * acc_rate), 4)
+        elif rej_rate >= 0.8:
+            adjustments[host] = round(-min(0.20, 0.20 * rej_rate), 4)
+    return adjustments
+
+
+def check_url_liveness(url: str, *, timeout: float = 8.0) -> bool:
+    """Lightweight HTTP liveness & content-type check (returns False for 404/410/binary)."""
+    import httpx  # noqa: PLC0415
+
+    if not url or not url.lower().startswith(('http://', 'https://')):
+        return False
+    bad_prefixes = ('application/zip', 'application/octet-stream', 'image/', 'video/', 'audio/')
+    try:
+        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+            resp = client.head(url)
+            if resp.status_code == 405:
+                resp = client.get(url, headers={'Range': 'bytes=0-1023'})
+            if resp.status_code in {404, 410} or resp.status_code >= 500:
+                return False
+            if resp.status_code == 403:
+                return False
+            ctype = str(resp.headers.get('content-type') or '').lower().split(';', 1)[0].strip()
+            if ctype and any(ctype.startswith(bp) for bp in bad_prefixes):
+                return False
+            return 200 <= resp.status_code < 400
+    except Exception:
+        return False
+
+
+def score_candidate(
+    cand: DiscoveredCandidate,
+    *,
+    domain_adjustments: dict[str, float] | None = None,
+) -> float:
     """Deterministic zero-AI heuristic score in ``[0.0, 1.0]`` with concept & domain gating."""
     canon_url = canonicalize_url(cand.url).lower()
     host = urlsplit(canon_url).netloc if canon_url else ''
 
-    # Hard domain blocklist (e.g. pokemon.tv, entertainment, social/shopping portals)
-    if _host_matches(host, _BLOCKED_DOMAINS):
+    if is_off_topic_or_blocked(cand.url, cand.title, cand.description):
         return 0.0
 
     text = f'{cand.title} {cand.description}'.lower()
     words = set(re.findall(r'[a-z0-9@_-]+', text))
-
-    # Hard off-topic concept filter unless hosted on a trusted AI eval domain
     trusted_host = _host_matches(host, _TRUSTED_EVAL_HOSTS)
-    if not trusted_host and any(term in words or term in text for term in _OFF_TOPIC_CONCEPT_TERMS):
-        return 0.0
 
     kind_base = {
         'leaderboard': 0.45,
@@ -594,7 +741,7 @@ def score_candidate(cand: DiscoveredCandidate) -> float:
 
     if 'huggingface.co/datasets/' in canon_url or 'huggingface.co/spaces/' in canon_url:
         score += 0.20
-    elif 'epoch.ai/' in canon_url:
+    elif 'epoch.ai/' in canon_url and 'epoch.ai/data/benchmarks/' not in canon_url and not cand.raw_meta.get('synthetic_url'):
         score += 0.20
     elif 'github.com/' in canon_url:
         score += 0.15
@@ -658,6 +805,9 @@ def score_candidate(cand: DiscoveredCandidate) -> float:
     has_ai_concept = trusted_host or any(term in words or term in text for term in _AI_CONCEPT_TERMS)
     if not has_ai_concept:
         score = min(score, 0.40)
+
+    if domain_adjustments and host in domain_adjustments:
+        score += domain_adjustments[host]
 
     return round(max(0.0, min(1.0, score)), 4)
 
@@ -897,6 +1047,56 @@ def _build_candidate_record(
     }
 
 
+def _link_sibling_candidates(
+    catalog_list: list[dict[str, Any]],
+    papers_list: list[dict[str, Any]],
+) -> None:
+    """Link papers and external project/leaderboard URLs sharing an arXiv ID."""
+    cat_by_url: dict[str, dict[str, Any]] = {}
+    cat_by_arxiv: dict[str, list[dict[str, Any]]] = {}
+    for c in catalog_list:
+        cu = canonicalize_url(str(c.get('canonical_url') or c.get('url') or ''))
+        if cu:
+            cat_by_url[cu] = c
+        meta = c.get('raw_meta') or {}
+        if isinstance(meta, dict):
+            aid = str(meta.get('arxiv_id') or '').strip()
+            if aid:
+                cat_by_arxiv.setdefault(aid, []).append(c)
+
+    for p in papers_list:
+        meta = p.setdefault('raw_meta', {})
+        if not isinstance(meta, dict):
+            continue
+        p_url = canonicalize_url(str(p.get('canonical_url') or p.get('url') or ''))
+        aid = str(meta.get('arxiv_id') or '').strip()
+        if not aid and 'arxiv.org' in p_url:
+            m = _ARXIV_ID_RE.search(p_url)
+            if m:
+                aid = m.group(1)
+
+        siblings: list[str] = list(meta.get('sibling_urls') or [])
+        preferred_lb = ''
+        for proj_u in meta.get('project_urls') or []:
+            cu = canonicalize_url(str(proj_u))
+            if cu and cu != p_url and cu not in siblings:
+                siblings.append(cu)
+            if cu in cat_by_url and not preferred_lb:
+                preferred_lb = cu
+        if aid and aid in cat_by_arxiv:
+            for c_item in cat_by_arxiv[aid]:
+                cu = canonicalize_url(str(c_item.get('canonical_url') or c_item.get('url') or ''))
+                if cu and cu not in siblings:
+                    siblings.append(cu)
+                if cu and not preferred_lb:
+                    preferred_lb = cu
+
+        if siblings:
+            meta['sibling_urls'] = siblings
+        if preferred_lb:
+            meta['preferred_leaderboard_url'] = preferred_lb
+
+
 def stageB(
     candidates: list[DiscoveredCandidate],
     *,
@@ -906,6 +1106,8 @@ def stageB(
     now: datetime | None = None,
     stageA_errors: dict[str, str] | None = None,
     sources_run: int = 0,
+    check_liveness: bool = False,
+    liveness_checker: Callable[[str], bool] | None = None,
 ) -> DiscoveryRunSummary:
     """Filter, deduplicate, classify, score, and expire discovery candidates."""
     now_dt = _utc_now(now)
@@ -992,6 +1194,20 @@ def stageB(
         except Exception:
             pass
 
+    domain_adjustments = compute_domain_yield_adjustments(reviewed_state)
+    eff_liveness = liveness_checker or (check_url_liveness if check_liveness else None)
+    liveness_cache: dict[str, bool] = {}
+
+    def _is_live(url: str) -> bool:
+        if eff_liveness is None or not url:
+            return True
+        if url not in liveness_cache:
+            try:
+                liveness_cache[url] = bool(eff_liveness(url))
+            except Exception:
+                liveness_cache[url] = False
+        return liveness_cache[url]
+
     # 5. Process candidates
     for cand in candidates:
         cand_url = canonicalize_url(cand.url)
@@ -1019,7 +1235,10 @@ def stageB(
                 meta['also_seen_in'] = also
 
             if bucket_name == 'watch':
-                new_score = max(float(existing.get('score', 0.0)), score_candidate(cand))
+                new_score = max(
+                    float(existing.get('score', 0.0)),
+                    score_candidate(cand, domain_adjustments=domain_adjustments),
+                )
                 existing['score'] = round(new_score, 4)
                 if cand.kind == 'paper' and new_score >= 0.45:
                     watch_list.remove(existing)
@@ -1064,7 +1283,7 @@ def stageB(
                     or matched.get('evaluation_name')
                     or cand.title
                 )
-                cand_score = score_candidate(cand)
+                cand_score = score_candidate(cand, domain_adjustments=domain_adjustments)
                 conflict_rec = _build_candidate_record(
                     cand,
                     cand_id=cand_id,
@@ -1085,7 +1304,9 @@ def stageB(
                 continue
 
         # Score and route new candidate
-        cand_score = score_candidate(cand)
+        cand_score = score_candidate(cand, domain_adjustments=domain_adjustments)
+        if cand_score >= 0.35 and not _is_live(cand.url):
+            continue
         if cand.kind == 'paper' and cand_score >= 0.45:
             rec = _build_candidate_record(
                 cand,
@@ -1143,6 +1364,7 @@ def stageB(
             summary.new_watch += 1
         # < 0.35: dropped (external_id already recorded in seen_ids by stageA)
 
+    _link_sibling_candidates(catalog_list, papers_list)
     discovered_state['updated_at'] = now_iso
     return summary
 
@@ -1162,6 +1384,8 @@ def run_discovery(
     reader_overrides: dict[str, SourceReader] | None = None,
     catalog: CatalogStore | Any | None = None,
     now: datetime | None = None,
+    check_liveness: bool = False,
+    liveness_checker: Callable[[str], bool] | None = None,
 ) -> DiscoveryRunSummary:
     """Execute full Stage A -> Stage B discovery pipeline and persist ``discover/discovered.json``."""
     load_all_readers()
@@ -1210,6 +1434,8 @@ def run_discovery(
         now=now,
         stageA_errors=errors,
         sources_run=sources_attempted,
+        check_liveness=check_liveness,
+        liveness_checker=liveness_checker,
     )
 
     state_store.write_json(

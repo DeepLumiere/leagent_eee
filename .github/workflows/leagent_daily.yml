@@ -59,6 +59,8 @@ jobs:
           LEAGENT_STATE_REPO: deeplumiere/leagent_eee
           EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
           LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
+          LEAGENT_MODEL_BACKEND: ${{ vars.LEAGENT_MODEL_BACKEND }}
+          LEAGENT_HF_MODEL: ${{ vars.LEAGENT_HF_MODEL }}
           PIPELINE: ${{ inputs.pipeline }}
           SOURCE: ${{ inputs.source }}
           SOURCE_NAME: ${{ inputs.source_name }}

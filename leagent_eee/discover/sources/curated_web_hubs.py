@@ -1,8 +1,9 @@
-"""Curated AI lab blogs, benchmark hubs, and standalone leaderboard reader (Zero AI)."""
+"""Config-driven AI lab blogs, sitemaps, benchmark hubs, and leaderboard reader (Zero AI)."""
 
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -15,81 +16,6 @@ from leagent_eee.discover.core import (
     fetch_text,
     register_reader,
 )
-
-DEFAULT_CURATED_HUBS: list[dict[str, Any]] = [
-    {
-        'url': 'https://labs.scale.com/leaderboard',
-        'org': 'Scale AI',
-        'mode': 'hub',
-        'kind': 'leaderboard',
-    },
-    {
-        'url': 'https://surgehq.ai/benchmarks',
-        'org': 'Surge AI',
-        'mode': 'hub',
-        'kind': 'leaderboard',
-    },
-    {
-        'url': 'https://zapier.com/benchmarks',
-        'org': 'Zapier',
-        'mode': 'hub',
-        'kind': 'benchmark',
-    },
-    {
-        'url': 'https://allenai.org/blog',
-        'org': 'AllenAI',
-        'mode': 'blog',
-        'kind': 'benchmark',
-    },
-    {
-        'url': 'https://www.together.ai/blog',
-        'org': 'Together AI',
-        'mode': 'blog',
-        'kind': 'benchmark',
-    },
-    {
-        'url': 'https://cursor.com/cursorbench',
-        'org': 'Cursor',
-        'mode': 'direct',
-        'kind': 'leaderboard',
-        'title': 'CursorBench',
-    },
-    {
-        'url': 'https://deepswe.datacurve.ai/',
-        'org': 'Datacurve',
-        'mode': 'direct',
-        'kind': 'leaderboard',
-        'title': 'DeepSWE Leaderboard',
-    },
-    {
-        'url': 'https://agentdojo.spylab.ai/results/',
-        'org': 'ETH SpyLab',
-        'mode': 'direct',
-        'kind': 'leaderboard',
-        'title': 'AgentDojo Results',
-    },
-    {
-        'url': 'https://robocurve.org/',
-        'org': 'RoboCurve',
-        'mode': 'direct',
-        'kind': 'leaderboard',
-        'title': 'RoboCurve Benchmark',
-    },
-    {
-        'url': 'https://research.nvidia.com/labs/srl/projects/robolab/leaderboard.html',
-        'org': 'NVIDIA',
-        'mode': 'direct',
-        'kind': 'leaderboard',
-        'title': 'NVIDIA RoboLab Leaderboard',
-    },
-    {
-        'url': 'https://www.runrehearsals.com/human-behavior-bench',
-        'org': 'Rehearsals',
-        'mode': 'direct',
-        'kind': 'leaderboard',
-        'title': 'Human Behavior Bench',
-    },
-]
 
 _BENCH_LINK_RE = re.compile(
     r'(?:bench|leaderboard|eval|arena|results)',
@@ -142,11 +68,13 @@ def read_curated_web_hubs(
     source_cfg: dict[str, Any],
     seen_state: dict[str, Any],
 ) -> ReaderOutput:
-    """Poll curated AI benchmark hubs, lab blogs, and standalone leaderboards."""
+    """Poll configured AI benchmark hubs, sitemaps, lab blogs, and standalone leaderboards."""
     cfg = source_cfg.get('config') or {}
     fetcher = cfg.get('fetcher')
     timeout_s = coerce_timeout(source_cfg.get('timeout_seconds'), 25.0, cap=25.0)
-    hubs = list(cfg.get('hubs') or DEFAULT_CURATED_HUBS)
+    hubs = list(cfg.get('hubs') or [])
+    if not hubs:
+        return ReaderOutput(candidates=[])
     max_links_per_hub = int(cfg.get('max_links_per_hub') or 15)
 
     candidates: list[DiscoveredCandidate] = []
@@ -181,22 +109,51 @@ def read_curated_web_hubs(
                 )
             continue
 
-        try:
-            html = fetch_text(hub_url, fetcher=fetcher, timeout=timeout_s)
-        except Exception:
-            continue
+        html = fetch_text(hub_url, fetcher=fetcher, timeout=timeout_s)
         if not html.strip():
-            continue
-
-        parser = _AnchorExtractor()
-        try:
-            parser.feed(html)
-        except Exception:
             continue
 
         hub_host = urlsplit(hub_url).netloc.lower()
         hub_canon = canonicalize_url(hub_url)
         added_from_hub = 0
+
+        if mode == 'sitemap':
+            locs: list[str] = []
+            try:
+                root = ET.fromstring(html)
+                for el in root.iter():
+                    if el.tag.lower().endswith('loc') and el.text:
+                        locs.append(el.text.strip())
+            except Exception:
+                locs = re.findall(r'<loc>\s*(https?://[^<\s]+)\s*</loc>', html, flags=re.IGNORECASE)
+            for loc_url in locs:
+                canon = canonicalize_url(loc_url)
+                if not canon or canon == hub_canon or canon in seen_urls:
+                    continue
+                if not _BENCH_LINK_RE.search(canon):
+                    continue
+                seen_urls.add(canon)
+                title = canon.rsplit('/', 1)[-1].replace('-', ' ').replace('_', ' ').strip() or org or 'Benchmark'
+                kind = 'leaderboard' if 'leaderboard' in canon.lower() or 'arena' in canon.lower() else default_kind
+                candidates.append(
+                    DiscoveredCandidate(
+                        source_id='curated_web_hubs',
+                        external_id=canon,
+                        kind=kind,
+                        title=title[:180],
+                        url=loc_url,
+                        organization=org,
+                        description=f'AI {kind} discovered via sitemap on {org or hub_host}: {title[:140]}',
+                        raw_meta={'hub_url': hub_url, 'hub_mode': 'sitemap'},
+                    )
+                )
+                added_from_hub += 1
+                if added_from_hub >= max_links_per_hub:
+                    break
+            continue
+
+        parser = _AnchorExtractor()
+        parser.feed(html)
 
         for raw_href, label in parser.links:
             abs_url = urljoin(hub_url, raw_href)

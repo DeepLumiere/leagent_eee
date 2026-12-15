@@ -23,6 +23,8 @@ from leagent_eee.discover.core import (
     DEFAULT_REVIEWED_STATE,
     DiscoveredCandidate,
     canonicalize_url,
+    is_covered_by_builtin_adapter,
+    is_off_topic_or_blocked,
     score_candidate,
 )
 from leagent_eee.extract.eee_normalizer import (
@@ -1014,6 +1016,59 @@ def _is_leaderboard_candidate(item: dict[str, Any]) -> bool:
     return kind in {'leaderboard', 'benchmark'} and not _is_paper_candidate(item)
 
 
+def _unsuitable_queued_reason(
+    item: dict[str, Any],
+    *,
+    known_source_urls: set[str] | None = None,
+) -> str:
+    url = str(item.get('url') or '').strip()
+    lower = url.lower()
+    if not lower.startswith(('http://', 'https://')):
+        return 'non_http_url'
+    raw_meta = item.get('raw_meta')
+    if isinstance(raw_meta, dict) and raw_meta.get('synthetic_url') is True:
+        return 'non_crawlable_synthetic_url'
+    if lower.startswith(('https://epoch.ai/data/benchmarks/', 'http://epoch.ai/data/benchmarks/')):
+        return 'non_crawlable_synthetic_url'
+    path = urlparse(lower).path
+    if path.endswith(('.zip', '.tar.gz', '.tgz', '.gz', '.png', '.jpg', '.jpeg', '.svg', '.mp4', '.whl')):
+        return 'non_crawlable_binary_asset'
+    blocked_reason = is_off_topic_or_blocked(
+        url,
+        str(item.get('title') or ''),
+        str(item.get('description') or ''),
+    )
+    if blocked_reason:
+        return blocked_reason
+    covered_reason = is_covered_by_builtin_adapter(url, known_source_urls=known_source_urls)
+    if covered_reason:
+        return covered_reason
+    return ''
+
+
+def _select_diverse_batch(eligible: list[dict[str, Any]], limit: int, max_per_host: int = 2) -> list[dict[str, Any]]:
+    if limit <= 0 or not eligible:
+        return []
+    selected: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+    host_counts: dict[str, int] = {}
+    for item in eligible:
+        if len(selected) >= limit:
+            break
+        host = (urlparse(str(item.get('url') or '')).netloc or '').lower()
+        count = host_counts.get(host, 0)
+        if count < max_per_host:
+            selected.append(item)
+            host_counts[host] = count + 1
+        else:
+            overflow.append(item)
+    for item in overflow:
+        if len(selected) >= limit:
+            break
+        selected.append(item)
+    return selected
+
+
 def onboard_discovered_queue(
     config: LeagentConfig | None = None,
     *,
@@ -1068,7 +1123,15 @@ def onboard_discovered_queue(
             if cu:
                 reviewed_urls.add(canonicalize_url(cu) if '://' in cu else cu)
 
+    known_source_urls: set[str] = set()
+    for src in eff_catalog.load_sources():
+        if isinstance(src, dict):
+            s_url = str(src.get('url') or '').strip()
+            if s_url and '://' in s_url:
+                known_source_urls.add(canonicalize_url(s_url).lower())
+
     eligible: list[dict[str, Any]] = []
+    non_crawlable_items: list[dict[str, Any]] = []
     seen_eligible_ids: set[str] = set()
     for item in [*papers_items, *catalog_items]:
         cid = str(item.get('candidate_id') or '').strip()
@@ -1079,6 +1142,12 @@ def onboard_discovered_queue(
         if cid and cid in seen_eligible_ids:
             continue
         if (cid and cid in reviewed_map) or (canon_url and canon_url in reviewed_urls):
+            continue
+        skip_reason = _unsuitable_queued_reason(item, known_source_urls=known_source_urls)
+        if skip_reason:
+            if cid:
+                seen_eligible_ids.add(cid)
+            non_crawlable_items.append((item, skip_reason))
             continue
         is_paper = _is_paper_candidate(item)
         is_lb = _is_leaderboard_candidate(item)
@@ -1102,11 +1171,12 @@ def onboard_discovered_queue(
         reverse=True,
     )
 
-    batch = eligible[: max(0, int(limit))]
+    batch = _select_diverse_batch(eligible, max(0, int(limit)), max_per_host=2)
     report = BatchOnboardReport(
         limit=max(0, int(limit)),
         kind=norm_kind,
         total_eligible=len(eligible),
+        skipped=len(non_crawlable_items),
     )
 
     processed_ids: set[str] = set()
@@ -1115,6 +1185,24 @@ def onboard_discovered_queue(
     with eff_store.batch(
         f'Onboard discovered queue ({norm_kind}, {len(batch)} candidate(s))'
     ):
+        for skipped_item, skip_reason in non_crawlable_items:
+            s_cid = str(skipped_item.get('candidate_id') or '').strip()
+            s_url = str(skipped_item.get('url') or '').strip()
+            s_title = str(skipped_item.get('title') or '').strip()
+            _mark_reviewed(
+                eff_store,
+                candidate_id=s_cid or None,
+                url=s_url,
+                title=s_title,
+                decision='rejected',
+                reason=skip_reason,
+            )
+            if s_cid:
+                processed_ids.add(s_cid)
+            s_canon = canonicalize_url(s_url) if '://' in s_url else s_url
+            if s_canon:
+                processed_urls.add(s_canon)
+
         for item in batch:
             cid = str(item.get('candidate_id') or '').strip()
             url = str(item.get('url') or '').strip()

@@ -28,6 +28,7 @@ from leagent_eee.leaderboard_crawler import (
     LeaderboardDiscovery,
     discover_leaderboard_structure,
 )
+from leagent_eee.models import get_backend
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
 from leagent_eee.models.harness import RECORD_TEMPLATE
@@ -271,7 +272,11 @@ def build_adapter_from_structured_source(
 ) -> AdapterBuildResult:
     """Explore a structured/HTML source agentically, build a reusable EEE adapter, run it, and validate."""
     cfg = config or LeagentConfig.from_env()
-    active_backend = backend or GeminiBackend(cfg)
+    active_backend = backend or (
+        GeminiBackend(cfg)
+        if cfg.model_backend.strip().lower() == 'gemini'
+        else get_backend(cfg.model_backend, cfg)
+    )
     schema_ver = get_schema_version()
     eff_store = store or StateStore(cfg)
     eff_store.init_repo_layout()

@@ -25,6 +25,7 @@ from leagent_eee.extract.eee_normalizer import (
     resolve_evaluator_relationship,
     stage_path_for_record,
 )
+from leagent_eee.models import get_backend
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
 from leagent_eee.models.harness import RECORD_TEMPLATE
@@ -297,7 +298,11 @@ def scrape_pdf_to_eee(
 ) -> PdfScrapeResult:
     """Scrape evaluation results from a PDF (native multimodal PDF preferred) into EEE JSON."""
     cfg = config or LeagentConfig.from_env()
-    active_backend = backend or GeminiBackend(cfg)
+    active_backend = backend or (
+        GeminiBackend(cfg)
+        if cfg.model_backend.strip().lower() == 'gemini'
+        else get_backend(cfg.model_backend, cfg)
+    )
     schema_ver = get_schema_version()
 
     is_url = bool(re.match(r'^https?://', pdf_url_or_path.strip(), re.IGNORECASE))

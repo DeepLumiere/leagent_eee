@@ -65,6 +65,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
+          LEAGENT_MODEL_BACKEND: ${{ vars.LEAGENT_MODEL_BACKEND }}
+          LEAGENT_HF_MODEL: ${{ vars.LEAGENT_HF_MODEL }}
           LEAGENT_STATE_REPO: deeplumiere/leagent_eee
           EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
           KIND: ${{ inputs.kind }}

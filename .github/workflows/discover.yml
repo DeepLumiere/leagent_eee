@@ -50,7 +50,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          args=(discover --json)
+          args=(discover --check-liveness --json)
           if [ -n "${SOURCES}" ]; then
             args+=(--sources "${SOURCES}")
           fi

@@ -11,6 +11,8 @@ DEFAULT_STATE_REPO = 'deeplumiere/leagent_eee'
 DEFAULT_DATASTORE_REPO = 'deeplumiere/EEE_datastore'
 DEFAULT_INKLING_SPACE = 'thinkingmachines/Inkling-2-Mini'
 DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash'
+DEFAULT_HF_INFERENCE_MODEL = 'thinkingmachines/Inkling-2-Small'
+DEFAULT_MODEL_BACKEND = 'gemini'
 DEFAULT_ZEROGPU_BUDGET_SECONDS = 1200  # 20 minutes / day
 
 # Upstream production repositories that leagent_eee must NEVER write to.
@@ -74,6 +76,8 @@ class LeagentConfig:
     hf_token: str | None = None
     gemini_api_key: str | None = None
     gemini_model: str = DEFAULT_GEMINI_MODEL
+    model_backend: str = DEFAULT_MODEL_BACKEND
+    hf_inference_model: str = DEFAULT_HF_INFERENCE_MODEL
     state_repo_id: str = DEFAULT_STATE_REPO
     datastore_repo_id: str = DEFAULT_DATASTORE_REPO
     inkling_space_id: str = DEFAULT_INKLING_SPACE
@@ -102,6 +106,14 @@ class LeagentConfig:
             gemini_api_key=os.environ.get('GEMINI_API_KEY') or None,
             gemini_model=(
                 os.environ.get('LEAGENT_GEMINI_MODEL') or DEFAULT_GEMINI_MODEL
+            ),
+            model_backend=(
+                os.environ.get('LEAGENT_MODEL_BACKEND') or DEFAULT_MODEL_BACKEND
+            ),
+            hf_inference_model=(
+                os.environ.get('LEAGENT_HF_MODEL')
+                or os.environ.get('LEAGENT_HF_INFERENCE_MODEL')
+                or DEFAULT_HF_INFERENCE_MODEL
             ),
             state_repo_id=(
                 os.environ.get('LEAGENT_STATE_REPO') or DEFAULT_STATE_REPO

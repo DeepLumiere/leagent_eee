@@ -7,6 +7,7 @@ from typing import Any
 from leagent_eee.config import LeagentConfig
 from leagent_eee.models.base import ModelBackend, ModelResponse
 from leagent_eee.models.gemini import GeminiBackend
+from leagent_eee.models.hf_inference import HFInferenceBackend
 from leagent_eee.models.harness import (
     ADAPTER_TEMPLATE,
     RECORD_TEMPLATE,
@@ -23,18 +24,28 @@ from leagent_eee.models.hf_zerogpu import (
 
 
 def get_backend(
-    name: str,
+    name: str | None = None,
     config: LeagentConfig | None = None,
     **kwargs: Any,
 ) -> ModelBackend:
-    """Instantiate a modular ModelBackend by name (``gemini`` or ``hf_zerogpu``)."""
-    normalized = name.strip().lower()
+    """Instantiate a modular ModelBackend by name (``gemini``, ``hf_inference``, or ``hf_zerogpu``)."""
+    cfg = config or LeagentConfig.from_env()
+    selected = name if name is not None else cfg.model_backend
+    normalized = selected.strip().lower()
     if normalized == 'gemini':
-        return GeminiBackend(config=config, **kwargs)
+        return GeminiBackend(config=cfg, **kwargs)
+    if normalized in {
+        'hf_inference',
+        'hf',
+        'huggingface',
+        'inference_client',
+        'inkling-2-small',
+    }:
+        return HFInferenceBackend(config=cfg, **kwargs)
     if normalized in {'hf_zerogpu', 'inkling', 'inkling-2-mini'}:
-        return InklingZeroGPUBackend(config=config, **kwargs)
+        return InklingZeroGPUBackend(config=cfg, **kwargs)
     raise ValueError(
-        f'Unknown model backend {name!r}; expected "gemini" or "hf_zerogpu".'
+        f'Unknown model backend {selected!r}; expected "gemini", "hf_inference", or "hf_zerogpu".'
     )
 
 
@@ -42,6 +53,7 @@ __all__ = [
     'ADAPTER_TEMPLATE',
     'DaemonHooks',
     'GeminiBackend',
+    'HFInferenceBackend',
     'HarnessContext',
     'InklingZeroGPUBackend',
     'ModelBackend',

@@ -72,9 +72,16 @@ def read_epoch_ai(
             continue
 
         slug = _slugify(name) or name
-        row_url = str(row.get('url') or row.get('source_url') or '').strip()
-        if not row_url:
-            row_url = f'https://epoch.ai/data/benchmarks/{slug}'
+        explicit_url = str(
+            row.get('url')
+            or row.get('source_url')
+            or row.get('website')
+            or row.get('homepage')
+            or row.get('leaderboard_url')
+            or row.get('paper_url')
+            or ''
+        ).strip()
+        row_url = explicit_url or f'https://epoch.ai/data/benchmarks/{slug}'
 
         release_date = str(row.get('release_date') or row.get('date') or '').strip()
         if release_date and release_date > latest_date:
@@ -86,6 +93,10 @@ def read_epoch_ai(
         if row.get('source_file'):
             desc_bits.append(f"source_file={row['source_file'].strip()}")
 
+        raw_meta = {k: v for k, v in row.items() if k is not None}
+        if not explicit_url:
+            raw_meta['synthetic_url'] = True
+
         candidates.append(
             DiscoveredCandidate(
                 source_id='epoch_ai',
@@ -96,7 +107,7 @@ def read_epoch_ai(
                 organization='Epoch AI',
                 description='; '.join(desc_bits),
                 published_at=release_date,
-                raw_meta={k: v for k, v in row.items() if k is not None},
+                raw_meta=raw_meta,
             )
         )
 

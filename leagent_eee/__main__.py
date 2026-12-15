@@ -73,6 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
         default='',
         help='Comma-separated source_ids to run (default: all enabled)',
     )
+    p_disc.add_argument(
+        '--check-liveness',
+        action='store_true',
+        help='Verify HTTP liveness and content-type of new high-scoring URLs before queuing',
+    )
     p_disc.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
     p_disc.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
 
@@ -228,7 +233,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == 'discover':
         only = [s.strip() for s in args.sources.split(',') if s.strip()] if args.sources else None
-        summary = run_discovery(cfg, store=store, only_sources=only)
+        summary = run_discovery(
+            cfg,
+            store=store,
+            only_sources=only,
+            check_liveness=args.check_liveness,
+        )
         print(_dump_json(asdict(summary)))
         return 0 if summary.sources_failed == 0 else 1
 

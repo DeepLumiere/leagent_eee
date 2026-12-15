@@ -299,3 +299,284 @@ def test_hf_daily_papers_extracts_project_leaderboard_urls() -> None:
     kinds_by_url = {c.url: c.kind for c in out.candidates}
     assert kinds_by_url['https://arxiv.org/abs/2612.00999'] == 'paper'
     assert kinds_by_url['https://robocurve.org'] == 'leaderboard'
+
+
+def test_epoch_ai_marks_synthetic_url_when_missing_explicit_url() -> None:
+    load_all_readers()
+    csv_data = (
+        b'benchmark,release_date,url\n'
+        b'RealURLBench,2026-01-01,https://example.org/leaderboard\n'
+        b'NoURLBench,2026-01-02,\n'
+    )
+    out = READER_REGISTRY['epoch_ai']({'config': {'fetcher': lambda _u: csv_data}}, {})
+    by_title = {c.title: c for c in out.candidates}
+    assert by_title['RealURLBench'].url == 'https://example.org/leaderboard'
+    assert not by_title['RealURLBench'].raw_meta.get('synthetic_url')
+    assert by_title['NoURLBench'].url == 'https://epoch.ai/data/benchmarks/nourlbench'
+    assert by_title['NoURLBench'].raw_meta.get('synthetic_url') is True
+
+
+def test_onboard_queue_prunes_synthetic_epoch_urls_and_diversifies_hosts(tmp_path: Path, monkeypatch) -> None:
+    from leagent_eee.onboard import BatchOnboardItem, OnboardLeaderboardResult, onboard_discovered_queue
+    import leagent_eee.onboard as onboard_mod
+
+    cfg, store, catalog, datastore = _make_env(tmp_path)
+    store.write_json(
+        'discover/discovered.json',
+        {
+            'catalog': [
+                {
+                    'candidate_id': 'epoch-1',
+                    'kind': 'leaderboard',
+                    'title': 'GSO-Bench',
+                    'url': 'https://epoch.ai/data/benchmarks/gso-bench',
+                    'stageB_score': 0.99,
+                },
+                {
+                    'candidate_id': 'epoch-2',
+                    'kind': 'benchmark',
+                    'title': 'HellaSwag',
+                    'url': 'https://epoch.ai/data/benchmarks/hellaswag',
+                    'stageB_score': 0.98,
+                },
+                {
+                    'candidate_id': 'poke-1',
+                    'kind': 'leaderboard',
+                    'title': 'Pokemon Arena',
+                    'url': 'https://www.pokemon.tv/episodes',
+                    'stageB_score': 0.97,
+                },
+                {
+                    'candidate_id': 'zip-1',
+                    'kind': 'benchmark',
+                    'title': 'Archive Dump',
+                    'url': 'https://example.org/data.zip',
+                    'stageB_score': 0.96,
+                },
+                {
+                    'candidate_id': 'surge-1',
+                    'kind': 'leaderboard',
+                    'title': 'Surge 1',
+                    'url': 'https://surgehq.ai/benchmarks/b1',
+                    'stageB_score': 0.95,
+                },
+                {
+                    'candidate_id': 'surge-2',
+                    'kind': 'leaderboard',
+                    'title': 'Surge 2',
+                    'url': 'https://surgehq.ai/benchmarks/b2',
+                    'stageB_score': 0.94,
+                },
+                {
+                    'candidate_id': 'surge-3',
+                    'kind': 'leaderboard',
+                    'title': 'Surge 3',
+                    'url': 'https://surgehq.ai/benchmarks/b3',
+                    'stageB_score': 0.93,
+                },
+                {
+                    'candidate_id': 'cursor-1',
+                    'kind': 'leaderboard',
+                    'title': 'CursorBench',
+                    'url': 'https://cursor.com/cursorbench',
+                    'stageB_score': 0.80,
+                },
+            ],
+            'papers': [],
+        },
+    )
+
+    seen_urls: list[str] = []
+
+    def _fake_onboard_lb(url: str, **_kwargs):
+        seen_urls.append(url)
+        return OnboardLeaderboardResult(
+            success=True,
+            source='mock',
+            adapter_key='mock_key',
+            benchmark_id='mock_bench',
+            published_count=3,
+        )
+
+    monkeypatch.setattr(onboard_mod, 'onboard_leaderboard', _fake_onboard_lb)
+
+    report = onboard_discovered_queue(
+        cfg,
+        limit=3,
+        kind='all',
+        publish=False,
+        store=store,
+        catalog=catalog,
+        datastore=datastore,
+    )
+    assert report.skipped == 4
+    assert report.processed == 3
+    assert report.succeeded == 3
+    assert 'https://epoch.ai/data/benchmarks/gso-bench' not in seen_urls
+    assert 'https://epoch.ai/data/benchmarks/hellaswag' not in seen_urls
+    assert 'https://www.pokemon.tv/episodes' not in seen_urls
+    assert 'https://example.org/data.zip' not in seen_urls
+    # Max 2 from surgehq.ai, so cursor.com is picked for the 3rd slot
+    assert seen_urls == [
+        'https://surgehq.ai/benchmarks/b1',
+        'https://surgehq.ai/benchmarks/b2',
+        'https://cursor.com/cursorbench',
+    ]
+    # Unsuitable URLs were pruned from discovered.json and marked reviewed with specific reasons
+    persisted_disc = store.read_json('discover/discovered.json')
+    assert [c['candidate_id'] for c in persisted_disc['catalog']] == ['surge-3']
+    reviewed = store.read_json('discover/reviewed.json')
+    assert reviewed['items']['epoch-1']['decision'] == 'rejected'
+    assert reviewed['items']['epoch-1']['reason'] == 'non_crawlable_synthetic_url'
+    assert reviewed['items']['poke-1']['reason'] == 'blocked_domain'
+    assert reviewed['items']['zip-1']['reason'] == 'non_crawlable_binary_asset'
+
+
+def test_sitemap_and_new_readers_openreview_frameworks_awesome() -> None:
+    load_all_readers()
+    for sid in ('openreview_benchmarks', 'eval_frameworks', 'awesome_eval_lists'):
+        assert sid in READER_REGISTRY
+
+    sitemap_xml = '''<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://allenai.org/blog/olmo-eval-leaderboard</loc></url>
+      <url><loc>https://allenai.org/careers</loc></url>
+    </urlset>'''
+    sm_out = READER_REGISTRY['curated_web_hubs'](
+        {
+            'config': {
+                'hubs': [
+                    {'url': 'https://allenai.org/sitemap.xml', 'org': 'AllenAI', 'mode': 'sitemap', 'kind': 'benchmark'}
+                ],
+                'fetcher': lambda _u: sitemap_xml,
+            }
+        },
+        {},
+    )
+    assert [c.url for c in sm_out.candidates] == ['https://allenai.org/blog/olmo-eval-leaderboard']
+    assert sm_out.candidates[0].kind == 'leaderboard'
+
+    or_payload = {
+        'notes': [
+            {
+                'id': 'abc123',
+                'forum': 'abc123',
+                'cdate': 1765000000000,
+                'content': {
+                    'title': {'value': 'AgentEvalBench: Evaluating Tool-Use Agents'},
+                    'abstract': {'value': 'Leaderboard at https://agentevalbench.org/leaderboard'},
+                },
+            }
+        ]
+    }
+    or_out = READER_REGISTRY['openreview_benchmarks'](
+        {'config': {'invitations': ['NeurIPS.cc/2025/Datasets_and_Benchmarks_Track/-/Submission'], 'fetcher': lambda _u: or_payload}},
+        {},
+    )
+    assert {c.url for c in or_out.candidates} == {
+        'https://openreview.net/forum?id=abc123',
+        'https://agentevalbench.org/leaderboard',
+    }
+
+    fw_out = READER_REGISTRY['eval_frameworks'](
+        {
+            'config': {
+                'repos': [{'repo': 'open-compass/VLMEvalKit', 'path': 'vlmeval/dataset', 'org': 'OpenCompass'}],
+                'fetcher': lambda _u: [{'name': 'mmmu.py', 'path': 'vlmeval/dataset/mmmu.py', 'html_url': 'https://github.com/open-compass/VLMEvalKit/blob/main/vlmeval/dataset/mmmu.py'}],
+            }
+        },
+        {},
+    )
+    assert len(fw_out.candidates) == 1
+    assert fw_out.candidates[0].kind == 'harness_task'
+
+    md_text = '- [KernelBench](https://scalingintelligence.stanford.edu/KernelBenchLeaderboard/)\n- [Badge](https://img.shields.io/badge/test-blue)\n'
+    aw_out = READER_REGISTRY['awesome_eval_lists'](
+        {'config': {'lists': [{'url': 'https://example.org/README.md', 'org': 'Test'}], 'fetcher': lambda _u: md_text}},
+        {},
+    )
+    assert [c.url for c in aw_out.candidates] == ['https://scalingintelligence.stanford.edu/KernelBenchLeaderboard/']
+
+
+def test_stageB_liveness_sibling_grouping_yield_and_adapter_dedup(tmp_path: Path, monkeypatch) -> None:
+    from leagent_eee.discover.core import compute_domain_yield_adjustments, stageB
+    from leagent_eee.onboard import OnboardLeaderboardResult, onboard_discovered_queue
+    import leagent_eee.onboard as onboard_mod
+
+    _, store, catalog, datastore = _make_env(tmp_path)
+    cfg, store, catalog, datastore = _make_env(tmp_path)
+
+    reviewed_state = {
+        'items': {
+            'a1': {'url': 'https://goodbench.ai/b1', 'decision': 'accepted'},
+            'a2': {'url': 'https://goodbench.ai/b2', 'decision': 'published'},
+            'a3': {'url': 'https://goodbench.ai/b3', 'decision': 'accepted'},
+            'b1': {'url': 'https://badhost.example/1', 'decision': 'rejected'},
+            'b2': {'url': 'https://badhost.example/2', 'decision': 'rejected'},
+            'b3': {'url': 'https://badhost.example/3', 'decision': 'rejected'},
+        }
+    }
+    adj = compute_domain_yield_adjustments(reviewed_state)
+    assert adj['goodbench.ai'] > 0
+    assert adj['badhost.example'] < 0
+
+    disc_state = {'catalog': [], 'watch': [], 'papers': [], 'seen': {}}
+    cands = [
+        DiscoveredCandidate(
+            source_id='arxiv',
+            external_id='2612.01010',
+            kind='paper',
+            title='BenchX: We introduce a new benchmark suite for coding agents',
+            url='https://arxiv.org/abs/2612.01010',
+            description='We introduce BenchX benchmark suite at https://benchx.org/leaderboard',
+            raw_meta={'arxiv_id': '2612.01010', 'project_urls': ['https://benchx.org/leaderboard']},
+        ),
+        DiscoveredCandidate(
+            source_id='arxiv',
+            external_id='2612.01010:project',
+            kind='leaderboard',
+            title='BenchX Leaderboard',
+            url='https://benchx.org/leaderboard',
+            description='AI coding agent benchmark leaderboard.',
+            raw_meta={'arxiv_id': '2612.01010'},
+        ),
+        DiscoveredCandidate(
+            source_id='curated_web_hubs',
+            external_id='dead-1',
+            kind='leaderboard',
+            title='DeadBench AI Leaderboard',
+            url='https://deadbench.example/404',
+            description='AI benchmark leaderboard.',
+        ),
+    ]
+    stageB(
+        cands,
+        catalog=catalog,
+        discovered_state=disc_state,
+        reviewed_state=reviewed_state,
+        liveness_checker=lambda u: 'deadbench.example' not in u,
+    )
+    assert [c['url'] for c in disc_state['catalog']] == ['https://benchx.org/leaderboard']
+    assert disc_state['papers'][0]['raw_meta']['preferred_leaderboard_url'] == 'https://benchx.org/leaderboard'
+
+    # Built-in adapter dedup in onboard_discovered_queue
+    store.write_json(
+        'discover/discovered.json',
+        {
+            'catalog': [
+                {'candidate_id': 'lb-1', 'kind': 'leaderboard', 'title': 'LiveBench', 'url': 'https://livebench.ai/', 'stageB_score': 0.99},
+                {'candidate_id': 'new-1', 'kind': 'leaderboard', 'title': 'CursorBench', 'url': 'https://cursor.com/cursorbench', 'stageB_score': 0.85},
+            ],
+            'papers': [],
+        },
+    )
+    monkeypatch.setattr(
+        onboard_mod,
+        'onboard_leaderboard',
+        lambda url, **_kw: OnboardLeaderboardResult(success=True, source='mock', adapter_key='k', benchmark_id='b', published_count=2),
+    )
+    rep = onboard_discovered_queue(cfg, limit=5, kind='all', publish=False, store=store, catalog=catalog, datastore=datastore)
+    assert rep.skipped == 1
+    assert rep.succeeded == 1
+    rev = store.read_json('discover/reviewed.json')
+    assert rev['items']['lb-1']['reason'] == 'already_covered_by_adapter:livebench'
