@@ -59,8 +59,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
           LEAGENT_MODEL_BACKEND: ${{ vars.LEAGENT_MODEL_BACKEND || secrets.LEAGENT_MODEL_BACKEND }}
-          LEAGENT_HF_MODEL: ${{ vars.LEAGENT_HF_MODEL || secrets.LEAGENT_HF_MODEL }}
-          LEAGENT_HF_INFERENCE_MODEL: ${{ vars.LEAGENT_HF_INFERENCE_MODEL || secrets.LEAGENT_HF_INFERENCE_MODEL }}
+          LEAGENT_HF_MODEL: ${{ vars.LEAGENT_HF_MODEL || secrets.LEAGENT_HF_MODEL || vars.LEAGENT_HF_INFERENCE_MODEL || secrets.LEAGENT_HF_INFERENCE_MODEL || 'deepseek-ai/DeepSeek-V4.1-Flash-1214' }}
+          LEAGENT_HF_INFERENCE_MODEL: ${{ vars.LEAGENT_HF_INFERENCE_MODEL || secrets.LEAGENT_HF_INFERENCE_MODEL || 'deepseek-ai/DeepSeek-V4.1-Flash-1214' }}
+          LEAGENT_HF_BILL_TO: ${{ vars.LEAGENT_HF_BILL_TO || secrets.LEAGENT_HF_BILL_TO || 'evaleval' }}
           LEAGENT_STATE_REPO: deeplumiere/leagent_eee
           EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
           LIMIT: ${{ inputs.limit || '10' }}

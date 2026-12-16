@@ -12,6 +12,7 @@ DEFAULT_DATASTORE_REPO = 'deeplumiere/EEE_datastore'
 DEFAULT_INKLING_SPACE = 'thinkingmachines/Inkling-2-Mini'
 DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash'
 DEFAULT_HF_INFERENCE_MODEL = 'thinkingmachines/Inkling-2-Small'
+DEFAULT_HF_BILL_TO = 'evaleval'
 DEFAULT_MODEL_BACKEND = 'gemini'
 DEFAULT_ZEROGPU_BUDGET_SECONDS = 1200  # 20 minutes / day
 
@@ -78,6 +79,7 @@ class LeagentConfig:
     gemini_model: str = DEFAULT_GEMINI_MODEL
     model_backend: str = DEFAULT_MODEL_BACKEND
     hf_inference_model: str = DEFAULT_HF_INFERENCE_MODEL
+    hf_bill_to: str = DEFAULT_HF_BILL_TO
     state_repo_id: str = DEFAULT_STATE_REPO
     datastore_repo_id: str = DEFAULT_DATASTORE_REPO
     inkling_space_id: str = DEFAULT_INKLING_SPACE
@@ -114,6 +116,11 @@ class LeagentConfig:
                 os.environ.get('LEAGENT_HF_MODEL')
                 or os.environ.get('LEAGENT_HF_INFERENCE_MODEL')
                 or DEFAULT_HF_INFERENCE_MODEL
+            ),
+            hf_bill_to=(
+                os.environ.get('LEAGENT_HF_BILL_TO')
+                or os.environ.get('HF_BILL_TO')
+                or DEFAULT_HF_BILL_TO
             ),
             state_repo_id=(
                 os.environ.get('LEAGENT_STATE_REPO') or DEFAULT_STATE_REPO

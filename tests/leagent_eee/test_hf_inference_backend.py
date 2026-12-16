@@ -110,5 +110,57 @@ def test_workflows_expose_hf_backend_env_vars() -> None:
             if 'python -m leagent_eee' in (step.get('run') or '')
         ]
         assert len(py_envs) == 1
-        assert py_envs[0].get('LEAGENT_MODEL_BACKEND') == '${{ vars.LEAGENT_MODEL_BACKEND }}'
-        assert py_envs[0].get('LEAGENT_HF_MODEL') == '${{ vars.LEAGENT_HF_MODEL }}'
+        assert 'vars.LEAGENT_MODEL_BACKEND' in (py_envs[0].get('LEAGENT_MODEL_BACKEND') or '')
+        assert 'secrets.LEAGENT_MODEL_BACKEND' in (py_envs[0].get('LEAGENT_MODEL_BACKEND') or '')
+        assert 'LEAGENT_HF_MODEL' in py_envs[0]
+        assert 'LEAGENT_HF_BILL_TO' in py_envs[0]
+
+
+def test_hf_inference_backend_router_posts_bill_to_header(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                'choices': [{'message': {'content': '{"ok": true}'}}],
+                'usage': {'prompt_tokens': 5, 'completion_tokens': 3, 'total_tokens': 8},
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self) -> '_FakeClient':
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]) -> _FakeResponse:
+            captured['url'] = url
+            captured['headers'] = headers
+            captured['json'] = json
+            return _FakeResponse()
+
+    monkeypatch.setattr(httpx, 'Client', _FakeClient)
+    cfg = LeagentConfig(
+        hf_token='hf_test_token',
+        model_backend='hf_inference',
+        hf_inference_model='deepseek-ai/DeepSeek-V4.1-Flash-1214',
+        hf_bill_to='evaleval',
+        local_cache_dir=tmp_path,
+        dry_run=True,
+    )
+    backend = get_backend('hf_inference', cfg)
+    resp = backend.generate('Return JSON', json_schema={'type': 'object'})
+    assert resp.parsed == {'ok': True}
+    assert captured['url'] == 'https://router.huggingface.co/v1/chat/completions'
+    assert captured['headers']['Authorization'] == 'Bearer hf_test_token'
+    assert captured['headers']['X-HF-Bill-To'] == 'evaleval'
+    assert captured['json']['model'] == 'deepseek-ai/DeepSeek-V4.1-Flash-1214'
+    assert captured['json']['stream'] is False

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from leagent_eee.config import DEFAULT_HF_INFERENCE_MODEL, LeagentConfig
+from leagent_eee.config import DEFAULT_HF_BILL_TO, DEFAULT_HF_INFERENCE_MODEL, LeagentConfig
 from leagent_eee.models.base import ModelBackend, ModelResponse
 from leagent_eee.models.gemini import _try_parse_json
 from leagent_eee.models.harness import (
@@ -65,24 +65,36 @@ class HFInferenceBackend(ModelBackend):
         *,
         api_key: str | None = None,
         model_id: str | None = None,
+        bill_to: str | None = None,
         client: Any | None = None,
     ) -> None:
         cfg = config or LeagentConfig.from_env()
         self.api_key = api_key or cfg.hf_token
         self.model_id = model_id or cfg.hf_inference_model or DEFAULT_HF_INFERENCE_MODEL
+        self.bill_to = (bill_to if bill_to is not None else cfg.hf_bill_to) or DEFAULT_HF_BILL_TO
         self._client = client
 
-    def _get_client(self) -> Any:
-        if self._client is not None:
-            return self._client
-        from huggingface_hub import InferenceClient
+    def _post_router(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        import httpx  # noqa: PLC0415
 
-        self._client = (
-            InferenceClient(token=self.api_key)
-            if self.api_key
-            else InferenceClient()
-        )
-        return self._client
+        headers: dict[str, str] = {'Content-Type': 'application/json'}
+        if self.api_key:
+            headers['Authorization'] = f'Bearer {self.api_key}'
+        if self.bill_to:
+            headers['X-HF-Bill-To'] = self.bill_to
+        payload = {
+            'model': self.model_id,
+            'messages': messages,
+            'stream': False,
+        }
+        with httpx.Client(timeout=120.0) as http_client:
+            resp = http_client.post(
+                'https://router.huggingface.co/v1/chat/completions',
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
 
     def _complete(
         self,
@@ -90,12 +102,14 @@ class HFInferenceBackend(ModelBackend):
         *,
         parse_json: bool = False,
     ) -> ModelResponse:
-        client = self._get_client()
         t0 = time.perf_counter()
-        completion = client.chat.completions.create(
-            model=self.model_id,
-            messages=messages,
-        )
+        if self._client is not None:
+            completion = self._client.chat.completions.create(
+                model=self.model_id,
+                messages=messages,
+            )
+        else:
+            completion = self._post_router(messages)
         latency = time.perf_counter() - t0
         text = _extract_message_text(completion)
         parsed = _try_parse_json(text) if parse_json else None
