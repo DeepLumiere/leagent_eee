@@ -28,6 +28,10 @@ _API_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _PAGINATION_RE = re.compile(r'(?:[?&](?:page|p|offset|cursor)=|/page/\d+)', re.IGNORECASE)
+_EVAL_HOP_RE = re.compile(
+    r'(?:leaderboard|results?|benchmarks?|eval(?:uation)?|scores?|tables?|metrics?|compare|arena)',
+    re.IGNORECASE,
+)
 _STYLE_SCRIPT_RE = re.compile(r'<(?:style|script)[^>]*>.*?</(?:style|script)>', re.DOTALL | re.IGNORECASE)
 _STRUCTURED_EXTS = ('.csv', '.tsv', '.json', '.jsonl')
 _RELEVANT_LINK_KEYWORDS = (
@@ -402,7 +406,8 @@ def _render_spa_with_playwright(
 def discover_leaderboard_structure(
     source_url_or_path: str,
     *,
-    max_pages: int = 5,
+    max_pages: int = 8,
+    max_depth: int = 4,
     fetcher: Callable[[str], str] | None = None,
 ) -> LeaderboardDiscovery:
     """Inspect a structured file or multi-page HTML leaderboard to find APIs, pagination, and tables."""
@@ -446,14 +451,14 @@ def discover_leaderboard_structure(
         preview_text=_extract_body_html_snippet(first_body),
     )
     root_host = urlparse(target).netloc.lower()
-    queue: list[str] = [target]
+    queue: list[tuple[str, int]] = [(target, 0)]
     visited: set[str] = set()
     seen_data: set[str] = set()
     seen_pages: set[str] = set()
     seen_links: set[str] = set()
 
     while queue and len(discovery.pages_crawled) < max_pages:
-        page_url = queue.pop(0)
+        page_url, depth = queue.pop(0)
         if page_url in visited:
             continue
         visited.add(page_url)
@@ -472,10 +477,12 @@ def discover_leaderboard_structure(
         discovery.tables_info.extend(infos)
         discovery.div_rows.extend(_extract_div_leaderboard_rows(html))
 
+        new_related: list[dict[str, str]] = []
         for lnk in _extract_related_links(html, page_url):
             if lnk['url'] not in seen_links:
                 seen_links.add(lnk['url'])
                 discovery.related_links.append(lnk)
+                new_related.append(lnk)
 
         for m in _SCRIPT_JSON_RE.findall(html):
             snippet = m.strip()
@@ -489,11 +496,28 @@ def discover_leaderboard_structure(
                 if full not in seen_data:
                     seen_data.add(full)
                     discovery.data_urls.append(full)
-            elif urlparse(full).netloc.lower() == root_host and _PAGINATION_RE.search(full):
+            elif depth < max_depth and urlparse(full).netloc.lower() == root_host and (
+                _PAGINATION_RE.search(full) or _EVAL_HOP_RE.search(full)
+            ):
                 if full not in seen_pages and full not in visited:
                     seen_pages.add(full)
                     discovery.pagination_urls.append(full)
-                    queue.append(full)
+                    queue.append((full, depth + 1))
+
+        # Also follow promising multi-hop links (e.g. anchor text "Leaderboard"/"Results" or GitHub/HF)
+        if depth < max_depth and not discovery.html_tables and not discovery.data_urls:
+            for lnk in new_related:
+                u = lnk['url']
+                u_host = urlparse(u).netloc.lower()
+                combined = f"{u} {lnk.get('text', '')}"
+                is_same_host_eval = u_host == root_host and bool(_EVAL_HOP_RE.search(combined))
+                is_external_eval = (
+                    any(h in u_host for h in ('github.com', 'huggingface.co'))
+                    and bool(_EVAL_HOP_RE.search(combined))
+                )
+                if (is_same_host_eval or is_external_eval) and u not in seen_pages and u not in visited:
+                    seen_pages.add(u)
+                    queue.append((u, depth + 1))
 
         for raw_api in _API_URL_RE.findall(html):
             full_api = urljoin(page_url, raw_api.strip())

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -57,6 +58,50 @@ class AdapterBuildResult:
     valid_files: list[tuple[str, Path]] = field(default_factory=list)
     validation_reports: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+
+def _sanitize_json_floats(obj: Any) -> Any:
+    """Recursively replace non-finite floats (NaN, Inf, -Inf) with None for strict JSON."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_floats(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_floats(v) for v in obj]
+    return obj
+
+
+def _coerce_eee_record_defaults(
+    raw_rec: dict[str, Any],
+    *,
+    schema_ver: str,
+    organization: str,
+    collection: str,
+) -> None:
+    """Fix common non-EEE defaults (source_type, org name, evaluation_id) before validation."""
+    if not isinstance(raw_rec, dict):
+        return
+    raw_rec.setdefault('schema_version', schema_ver)
+    sm = raw_rec.get('source_metadata')
+    if isinstance(sm, dict):
+        st = str(sm.get('source_type') or '').strip().lower()
+        if st not in {'documentation', 'evaluation_run'}:
+            sm['source_type'] = 'documentation'
+        if not sm.get('source_organization_name'):
+            sm['source_organization_name'] = str(
+                sm.get('organization') or organization or 'unspecified'
+            )
+        if not sm.get('evaluator_relationship'):
+            sm['evaluator_relationship'] = 'third_party'
+        if not sm.get('source_name'):
+            sm['source_name'] = collection or organization or 'leaderboard'
+    if not raw_rec.get('evaluation_id'):
+        mi = raw_rec.get('model_info')
+        model_id = str(mi.get('id') or mi.get('name') or '') if isinstance(mi, dict) else str(raw_rec.get('model_id') or raw_rec.get('model') or '')
+        bench_slug = re.sub(r'[^a-z0-9_]+', '_', (collection or 'eval').lower()).strip('_') or 'eval'
+        model_slug = re.sub(r'[^a-z0-9_]+', '_', model_id.lower()).strip('_') or 'model'
+        ts = str(raw_rec.get('retrieved_timestamp') or int(datetime.now(timezone.utc).timestamp()))
+        raw_rec['evaluation_id'] = f'{bench_slug}/{model_slug}/{ts}'
 
 
 def resolve_structured_source_url(url_or_path: str) -> str:
@@ -432,13 +477,30 @@ def build_adapter_from_structured_source(
             entity_registry = Registry(enabled=True, live=not cfg.dry_run)
 
             staged: list[tuple[str, Path]] = []
+            stage_error = ''
             for jf in json_files:
                 rel_under_out = jf.relative_to(out_dir).as_posix()
                 repo_rel = rel_under_out if rel_under_out.startswith('data/') else f'data/{rel_under_out}'
-                raw_rec = json.loads(jf.read_text(encoding='utf-8'))
-                canonicalize_with_entity_registry(raw_rec, registry=entity_registry)
-                staged_path = datastore.stage_record(repo_rel, raw_rec)
-                staged.append((repo_rel, staged_path))
+                try:
+                    raw_rec = json.loads(jf.read_text(encoding='utf-8'))
+                    raw_rec = _sanitize_json_floats(raw_rec)
+                    if isinstance(raw_rec, dict):
+                        _coerce_eee_record_defaults(
+                            raw_rec,
+                            schema_ver=schema_ver,
+                            organization=organization,
+                            collection=collection,
+                        )
+                        canonicalize_with_entity_registry(raw_rec, registry=entity_registry)
+                    staged_path = datastore.stage_record(repo_rel, raw_rec)
+                    staged.append((repo_rel, staged_path))
+                except Exception as exc:
+                    stage_error = f'stage_record_failed[{repo_rel}]: {exc}'
+                    break
+            if stage_error:
+                last_error = stage_error
+                result.errors = [stage_error]
+                continue
 
             available = frozenset(rel for rel, _ in staged)
             with eff_store.batch(f'Stage registry findings for {adapter_key}'):

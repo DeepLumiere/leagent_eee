@@ -16,6 +16,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from leagent_eee.config import LeagentConfig
+from leagent_eee.discover.task_classifier import (
+    classify_eval_task,
+    is_task_allowed,
+)
 from leagent_eee.state.hf_sync import StateStore
 
 if TYPE_CHECKING:
@@ -33,6 +37,17 @@ WATCH_TTL_DAYS = 14
 
 DEFAULT_DISCOVER_SOURCES: dict[str, Any] = {
     'version': 1,
+    'updated_at': '',
+    'settings': {
+        'allowed_tasks': ['llm'],
+        'on_disallowed_task': 'tag_and_ingest',
+        'daily_limits': {
+            'paper': 10,
+            'leaderboard': 5,
+        },
+        'trusted_eval_hosts': [],
+        'blocked_domains': [],
+    },
     'sources': [
         {
             'source_id': 'hf_daily_papers',
@@ -80,7 +95,7 @@ DEFAULT_DISCOVER_SOURCES: dict[str, Any] = {
             'tier': 1,
             'timeout_seconds': 30,
             'max_items': 50,
-            'config': {'categories': ['cs.CL', 'cs.LG', 'cs.AI', 'cs.CV', 'cs.RO']},
+            'config': {'categories': ['cs.CL', 'cs.LG', 'cs.AI']},
         },
         {
             'source_id': 'rss_newsletters',
@@ -508,6 +523,7 @@ class DiscoveryRunSummary:
     same_name_conflicts: int = 0
     skipped_reviewed: int = 0
     expired_watch: int = 0
+    deferred_task: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -1108,10 +1124,14 @@ def stageB(
     sources_run: int = 0,
     check_liveness: bool = False,
     liveness_checker: Callable[[str], bool] | None = None,
+    settings: dict[str, Any] | None = None,
 ) -> DiscoveryRunSummary:
     """Filter, deduplicate, classify, score, and expire discovery candidates."""
     now_dt = _utc_now(now)
     now_iso = now_dt.isoformat()
+    eff_settings = settings if isinstance(settings, dict) else {}
+    allowed_tasks = eff_settings.get('allowed_tasks') or ['llm']
+    on_disallowed_task = str(eff_settings.get('on_disallowed_task') or 'tag_and_ingest').strip().lower()
 
     catalog_list: list[dict[str, Any]] = discovered_state.setdefault('catalog', [])
     watch_list: list[dict[str, Any]] = discovered_state.setdefault('watch', [])
@@ -1307,6 +1327,37 @@ def stageB(
         cand_score = score_candidate(cand, domain_adjustments=domain_adjustments)
         if cand_score >= 0.35 and not _is_live(cand.url):
             continue
+
+        # Classify task/modality and tag raw_meta['task'] for downstream use
+        cand_task = classify_eval_task(
+            cand.title,
+            cand.description,
+            cand.url,
+            categories=cand.raw_meta.get('categories'),
+            explicit_task=cand.raw_meta.get('task'),
+        )
+        cand.raw_meta['task'] = cand_task
+        if not is_task_allowed(cand_task, allowed_tasks) and on_disallowed_task == 'defer':
+            if cand_score >= 0.35:
+                rec = _build_candidate_record(
+                    cand,
+                    cand_id=cand_id,
+                    cand_url=cand_url,
+                    score=cand_score,
+                    match_status='new',
+                    matched_benchmark_id=None,
+                    bucket='watch',
+                    status='deferred_task',
+                    now_iso=now_iso,
+                    expires_at=None,
+                )
+                watch_list.append(rec)
+                by_id[cand_id] = ('watch', rec)
+                if cand_url:
+                    by_url[cand_url] = ('watch', rec)
+                summary.deferred_task += 1
+            continue
+
         if cand.kind == 'paper' and cand_score >= 0.45:
             rec = _build_candidate_record(
                 cand,
@@ -1393,8 +1444,16 @@ def run_discovery(
 
     sources_doc = state_store.read_json(
         'discover/sources.json',
-        default=DEFAULT_DISCOVER_SOURCES,
-    ) or DEFAULT_DISCOVER_SOURCES
+        default=None,
+    )
+    if not isinstance(sources_doc, dict) or not isinstance(sources_doc.get('sources'), list):
+        sources_doc = dict(DEFAULT_DISCOVER_SOURCES)
+        sources_doc['updated_at'] = _utc_now(now).isoformat()
+        state_store.write_json(
+            'discover/sources.json',
+            sources_doc,
+            commit_message='Initialize discover/sources.json in HF StateStore',
+        )
     discovered_state = state_store.read_json(
         'discover/discovered.json',
         default=DEFAULT_DISCOVERED_STATE,
@@ -1411,6 +1470,7 @@ def run_discovery(
         catalog = cs_cls(state_store)
 
     sources_cfg = list(sources_doc.get('sources') or [])
+    settings_cfg = sources_doc.get('settings') if isinstance(sources_doc.get('settings'), dict) else {}
     only_set = set(only_sources) if only_sources else None
     sources_attempted = sum(
         1
@@ -1436,6 +1496,7 @@ def run_discovery(
         sources_run=sources_attempted,
         check_liveness=check_liveness,
         liveness_checker=liveness_checker,
+        settings=settings_cfg,
     )
 
     state_store.write_json(

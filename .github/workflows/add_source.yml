@@ -1,0 +1,106 @@
+name: Add Discovery Source
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_type:
+        description: 'Type of source to add to HF discover/sources.json'
+        required: true
+        default: 'rss_feed'
+        type: choice
+        options:
+          - rss_feed
+          - web_hub
+          - sitemap
+          - openreview_invitation
+          - github_repo
+          - awesome_list
+          - eval_framework
+          - spreadsheet
+          - hf_dataset
+          - organization
+          - leaderboard
+          - paper
+      target:
+        description: 'Source URL, GitHub owner/repo, OpenReview invitation ID, or HF dataset ID'
+        required: true
+        type: string
+      organization:
+        description: 'Organization name (e.g. Anthropic, OpenAI, AllenAI)'
+        required: false
+        default: ''
+        type: string
+      name:
+        description: 'Human-readable source name or title'
+        required: false
+        default: ''
+        type: string
+      task:
+        description: 'Task/modality tag (e.g. llm, multimodal, robotics)'
+        required: false
+        default: 'llm'
+        type: string
+      mode:
+        description: 'Optional crawl mode for web_hub (hub, sitemap, direct)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Run without pushing changes to HF Hub'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leagent-add-source
+  cancel-in-progress: false
+
+jobs:
+  add-source:
+    name: Register source in HF discover/sources.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6.0.3
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pydantic jsonschema pyyaml httpx requests huggingface_hub pypdf rich beautifulsoup4
+
+      - name: Add discovery source to HF
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          LEAGENT_STATE_REPO: deeplumiere/leagent_eee
+          EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
+          SOURCE_TYPE: ${{ inputs.source_type }}
+          TARGET: ${{ inputs.target }}
+          ORG: ${{ inputs.organization }}
+          NAME: ${{ inputs.name }}
+          TASK: ${{ inputs.task }}
+          MODE: ${{ inputs.mode }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(add-source "${SOURCE_TYPE}" "${TARGET}" --task "${TASK}" --json)
+          if [ -n "${ORG}" ]; then
+            args+=(--org "${ORG}")
+          fi
+          if [ -n "${NAME}" ]; then
+            args+=(--name "${NAME}")
+          fi
+          if [ -n "${MODE}" ]; then
+            args+=(--mode "${MODE}")
+          fi
+          if [ "${DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python -m leagent_eee "${args[@]}"

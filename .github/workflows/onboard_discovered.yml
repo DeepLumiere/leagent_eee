@@ -6,9 +6,19 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: 'Maximum discovered candidates to onboard per run'
+        description: 'Maximum discovered candidates to onboard per run (when kind != all)'
         required: false
         default: '10'
+        type: string
+      paper_limit:
+        description: 'Maximum papers to onboard per run when kind=all'
+        required: false
+        default: '10'
+        type: string
+      leaderboard_limit:
+        description: 'Maximum leaderboards to onboard per run when kind=all'
+        required: false
+        default: '5'
         type: string
       kind:
         description: 'Candidate kind to process (paper, leaderboard, all)'
@@ -65,11 +75,13 @@ jobs:
           LEAGENT_STATE_REPO: deeplumiere/leagent_eee
           EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
           LIMIT: ${{ inputs.limit || '10' }}
+          PAPER_LIMIT: ${{ inputs.paper_limit || '10' }}
+          LEADERBOARD_LIMIT: ${{ inputs.leaderboard_limit || '5' }}
           KIND: ${{ inputs.kind || 'all' }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          args=(onboard-queue --limit "${LIMIT}" --kind "${KIND}" --adapter-dir leagent_eee/adapters --auto-register-models --json)
+          args=(onboard-queue --limit "${LIMIT}" --paper-limit "${PAPER_LIMIT}" --leaderboard-limit "${LEADERBOARD_LIMIT}" --kind "${KIND}" --adapter-dir leagent_eee/adapters --auto-register-models --json)
           if [ "${DRY_RUN}" = "true" ]; then
             args+=(--dry-run)
           fi

@@ -13,6 +13,12 @@ from leagent_eee.adapter_builder import build_adapter_from_structured_source
 from leagent_eee.check_updates import check_updates
 from leagent_eee.config import LeagentConfig
 from leagent_eee.discover.core import run_discovery
+from leagent_eee.discover.source_manager import (
+    SUPPORTED_SOURCE_TYPES,
+    add_discovery_source,
+    list_discovery_sources,
+    update_discovery_settings,
+)
 from leagent_eee.extract.eee_normalizer import rematch_quarantine
 from leagent_eee.onboard import (
     onboard_discovered_queue,
@@ -146,6 +152,18 @@ def build_parser() -> argparse.ArgumentParser:
         help='Maximum number of candidates to onboard per run (default: 10)',
     )
     p_oq.add_argument(
+        '--paper-limit',
+        type=int,
+        default=None,
+        help='Maximum papers to onboard when kind=all (default: from discover/sources.json, 10)',
+    )
+    p_oq.add_argument(
+        '--leaderboard-limit',
+        type=int,
+        default=None,
+        help='Maximum leaderboards to onboard when kind=all (default: from discover/sources.json, 5)',
+    )
+    p_oq.add_argument(
         '--kind',
         choices=['paper', 'leaderboard', 'all'],
         default='paper',
@@ -219,6 +237,59 @@ def build_parser() -> argparse.ArgumentParser:
     p_adp.add_argument('--adapter-dir', default='', help='Optional local directory to save adapter.py')
     p_adp.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
     p_adp.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
+
+    # 8. add-source
+    p_add = sub.add_parser(
+        'add-source',
+        help='Add or update a discovery/ingestion source in HF discover/sources.json',
+    )
+    p_add.add_argument(
+        'source_type',
+        choices=list(SUPPORTED_SOURCE_TYPES),
+        help='Source type to register',
+    )
+    p_add.add_argument(
+        'target',
+        help='Source URL, GitHub repo, OpenReview invitation, or HF dataset ID',
+    )
+    p_add.add_argument('--org', default='', help='Organization name')
+    p_add.add_argument('--name', default='', help='Human-readable source name or title')
+    p_add.add_argument('--task', default='llm', help='Task/modality tag (default: llm)')
+    p_add.add_argument('--mode', default='', help='Optional crawl mode (hub, sitemap, direct)')
+    p_add.add_argument('--repo-path', default='', help='Subpath for eval_framework repos')
+    p_add.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
+    p_add.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
+
+    # 9. list-sources
+    p_ls = sub.add_parser(
+        'list-sources',
+        help='List configured discovery sources and settings from HF discover/sources.json',
+    )
+    p_ls.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
+    p_ls.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
+
+    # 10. set-discovery-settings
+    p_set = sub.add_parser(
+        'set-discovery-settings',
+        help='Update task/limit settings in HF discover/sources.json',
+    )
+    p_set.add_argument(
+        '--allowed-tasks',
+        default='',
+        help='Comma-separated allowed task tags (e.g. "llm" or "llm,multimodal" or "all")',
+    )
+    p_set.add_argument(
+        '--on-disallowed-task',
+        choices=['defer', 'tag_and_ingest'],
+        default=None,
+        help='Policy for non-allowed tasks: defer (hold in watch) or tag_and_ingest (tag additional_details.task)',
+    )
+    p_set.add_argument('--paper-limit', type=int, default=None, help='Daily paper onboarding limit')
+    p_set.add_argument('--leaderboard-limit', type=int, default=None, help='Daily leaderboard onboarding limit')
+    p_set.add_argument('--add-trusted-host', default='', help='Add a trusted eval host to HF policy')
+    p_set.add_argument('--add-blocked-domain', default='', help='Add a blocked domain to HF policy')
+    p_set.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
+    p_set.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
 
     return parser
 
@@ -297,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
         rep_q = onboard_discovered_queue(
             cfg,
             limit=args.limit,
+            paper_limit=args.paper_limit,
+            leaderboard_limit=args.leaderboard_limit,
             kind=args.kind,
             adapter_dir=Path(args.adapter_dir) if args.adapter_dir else None,
             publish=not args.dry_run,
@@ -383,6 +456,45 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0 if res_adp.success else 1
+
+    if args.command == 'add-source':
+        res_add = add_discovery_source(
+            args.source_type,
+            args.target,
+            organization=args.org,
+            name=args.name,
+            task=args.task,
+            mode=args.mode,
+            repo_path=args.repo_path,
+            config=cfg,
+            store=store,
+        )
+        print(_dump_json(asdict(res_add)))
+        return 0 if res_add.success else 1
+
+    if args.command == 'list-sources':
+        doc = list_discovery_sources(config=cfg, store=store)
+        print(_dump_json(doc))
+        return 0
+
+    if args.command == 'set-discovery-settings':
+        allowed = (
+            [t.strip() for t in args.allowed_tasks.split(',') if t.strip()]
+            if args.allowed_tasks
+            else None
+        )
+        updated_settings = update_discovery_settings(
+            allowed_tasks=allowed,
+            on_disallowed_task=args.on_disallowed_task,
+            paper_limit=args.paper_limit,
+            leaderboard_limit=args.leaderboard_limit,
+            add_trusted_host=args.add_trusted_host or None,
+            add_blocked_domain=args.add_blocked_domain or None,
+            config=cfg,
+            store=store,
+        )
+        print(_dump_json(updated_settings))
+        return 0
 
     return 1
 

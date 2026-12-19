@@ -580,3 +580,94 @@ def test_stageB_liveness_sibling_grouping_yield_and_adapter_dedup(tmp_path: Path
     assert rep.succeeded == 1
     rev = store.read_json('discover/reviewed.json')
     assert rev['items']['lb-1']['reason'] == 'already_covered_by_adapter:livebench'
+
+
+def test_adapter_builder_sanitizes_non_finite_floats_and_coerces_eee_defaults() -> None:
+    from leagent_eee.adapter_builder import _coerce_eee_record_defaults, _sanitize_json_floats
+
+    cleaned = _sanitize_json_floats({'score': float('inf'), 'nested': [float('-inf'), float('nan'), 1.5]})
+    assert cleaned == {'score': None, 'nested': [None, None, 1.5]}
+
+    rec = {
+        'model_info': {'id': 'openai/gpt-4o'},
+        'source_metadata': {'source_type': 'project_site', 'organization': 'ExampleOrg'},
+    }
+    _coerce_eee_record_defaults(rec, schema_ver='0.3.0', organization='FallbackOrg', collection='TestBench')
+    assert rec['schema_version'] == '0.3.0'
+    assert rec['source_metadata']['source_type'] == 'documentation'
+    assert rec['source_metadata']['source_organization_name'] == 'ExampleOrg'
+    assert rec['source_metadata']['evaluator_relationship'] == 'third_party'
+    assert rec['evaluation_id'].startswith('testbench/openai_gpt_4o/')
+
+
+def test_multihop_crawler_and_model_resolution_hf_modelsdev_eee_seed(tmp_path: Path) -> None:
+    from leagent_eee.extract.eee_normalizer import (
+        ModelResolver,
+        resolve_hf_model_id,
+    )
+    from leagent_eee.leaderboard_crawler import discover_leaderboard_structure
+
+    # 1. Multi-hop 4-step link finding: root -> /eval -> /results -> /leaderboard (table)
+    pages = {
+        'https://example.org/': '<html><body><a href="/eval">Evaluation</a></body></html>',
+        'https://example.org/eval': '<html><body><a href="/results">Results</a></body></html>',
+        'https://example.org/results': '<html><body><a href="/leaderboard">Leaderboard</a></body></html>',
+        'https://example.org/leaderboard': '<html><body><table><tr><th>Model</th><th>Score</th></tr><tr><td>GPT-4o</td><td>88.5</td></tr></table></body></html>',
+    }
+    disc = discover_leaderboard_structure(
+        'https://example.org/',
+        max_pages=6,
+        max_depth=4,
+        fetcher=lambda u: pages[u],
+    )
+    assert len(disc.pages_crawled) == 4
+    assert len(disc.html_tables) == 1
+
+    # 2. Direct org/repo HF lookup & dot/underscore variant + deprioritize GGUF mirror
+    assert resolve_hf_model_id(
+        'OpenGVLab/InternVL3_5-8B',
+        hf_fetcher=lambda u: {'id': 'OpenGVLab/InternVL3_5-8B'} if u.endswith('/OpenGVLab/InternVL3_5-8B') else [],
+    ) == ('OpenGVLab/InternVL3_5-8B', 'OpenGVLab')
+
+    assert resolve_hf_model_id(
+        'InternVL3.5-8B',
+        hf_fetcher=lambda u: [
+            {'id': 'bartowski/InternVL3_5-8B-GGUF', 'downloads': 99999},
+            {'id': 'OpenGVLab/InternVL3_5-8B', 'downloads': 5000},
+        ] if 'InternVL3_5-8B' in u else [],
+    ) == ('OpenGVLab/InternVL3_5-8B', 'OpenGVLab')
+
+    # 3. hf_resolved => open_weights + self_deployed, plus models.dev & eee github seed
+    _, _, catalog, _ = _make_env(tmp_path)
+    resolver = ModelResolver(
+        catalog,
+        enable_hf_lookup=True,
+        hf_fetcher=lambda u: {'id': 'InnovatorLab/InnovatorVL-v2'} if 'InnovatorVL-v2' in u else [],
+        models_dev_fetcher=lambda _u: {
+            'openai': {
+                'id': 'openai',
+                'models': {
+                    'gpt-4.5-preview': {'id': 'gpt-4.5-preview', 'name': 'GPT-4.5 Preview', 'open_weights': False},
+                },
+            }
+        },
+        seed_fetcher=lambda u: (
+            [{'name': 'anthropic.json', 'download_url': 'https://raw.githubusercontent.com/evaleval/eval-entity-registry/main/seed/models/sources/anthropic.json'}]
+            if 'api.github.com' in u
+            else [{'id': 'anthropic/claude-4-sonnet', 'name': 'Claude 4 Sonnet', 'developer': 'anthropic', 'deployment_type': 'externally_managed', 'model_availability': 'closed_weights'}]
+        ),
+    )
+
+    res_hf = resolver.resolve('InnovatorLab/InnovatorVL-v2')
+    assert res_hf.resolved and res_hf.strategy == 'hf_hub'
+    assert res_hf.model_card['model_availability'] == 'open_weights'
+    assert res_hf.model_card['deployment_type'] == 'self_deployed'
+
+    res_seed = resolver.resolve('Claude 4 Sonnet')
+    assert res_seed.resolved and res_seed.strategy == 'eee_github_seed'
+    assert res_seed.model_id == 'anthropic/claude-4-sonnet'
+
+    res_mdev = resolver.resolve('gpt-4.5-preview', developer_raw='openai')
+    assert res_mdev.resolved and res_mdev.strategy == 'models_dev'
+    assert res_mdev.model_card['model_availability'] == 'closed_weights'
+    assert res_mdev.model_card['deployment_type'] == 'externally_managed'

@@ -326,6 +326,18 @@ def _default_hf_model_search(url: str, timeout: float = 5.0) -> Any:
         return json.loads(resp.read().decode('utf-8'))
 
 
+_HF_MIRROR_ORGS = frozenset(
+    {'bartowski', 'unsloth', 'lmstudio-community', 'mlx-community', 'quantfactory', 'mradermacher'}
+)
+_HF_QUANT_SUFFIXES = ('-gguf', '-awq', '-gptq', '-fp8', '-int4', '-int8', '-exl2', '-mlx')
+_MODELS_DEV_CACHE: dict[str, Any] | None = None
+
+
+def _is_hf_quant_mirror(mid: str) -> bool:
+    org, _, repo = mid.partition('/')
+    return org.lower() in _HF_MIRROR_ORGS or repo.lower().endswith(_HF_QUANT_SUFFIXES)
+
+
 def resolve_hf_model_id(
     model_raw: str,
     *,
@@ -340,70 +352,282 @@ def resolve_hf_model_id(
         return None
 
     base_name, _ = strip_model_qualifiers(model_raw)
+    raw_with_org = base_name.strip()
     if '/' in base_name:
         base_name = base_name.split('/', 1)[1].strip()
     if len(base_name) < 3:
         return None
 
-    cache_key = base_name.lower()
+    cache_key = raw_with_org.lower() if '/' in raw_with_org else base_name.lower()
     if hf_fetcher is None and cache_key in _HF_MODEL_CACHE:
         return _HF_MODEL_CACHE[cache_key]
 
-    url = (
-        'https://huggingface.co/api/models'
-        f'?search={quote_plus(base_name)}&limit=10&sort=downloads&direction=-1'
-    )
-    try:
-        payload = (
-            hf_fetcher(url)
-            if hf_fetcher is not None
-            else _default_hf_model_search(url, timeout=timeout)
-        )
-    except Exception:
-        if hf_fetcher is None:
-            _HF_MODEL_CACHE[cache_key] = None
-        return None
+    fetch = hf_fetcher if hf_fetcher is not None else (lambda u: _default_hf_model_search(u, timeout=timeout))
 
-    if not isinstance(payload, list):
-        if hf_fetcher is None:
-            _HF_MODEL_CACHE[cache_key] = None
-        return None
+    # 1. Direct org/repo lookup when org prefix is present (e.g. OpenGVLab/InternVL3_5-8B)
+    if '/' in raw_with_org:
+        direct_url = f'https://huggingface.co/api/models/{raw_with_org}'
+        try:
+            direct_item = fetch(direct_url)
+            if isinstance(direct_item, dict):
+                mid = str(direct_item.get('id') or direct_item.get('modelId') or '').strip()
+                if '/' in mid:
+                    org = mid.split('/', 1)[0].strip()
+                    if org:
+                        chosen_direct = (mid, org)
+                        if hf_fetcher is None:
+                            _HF_MODEL_CACHE[cache_key] = chosen_direct
+                        return chosen_direct
+        except Exception:
+            pass
+
+    # 2. Search HF Hub across normalized query variants (e.g. InternVL3.5-8B <-> InternVL3_5-8B)
+    query_variants: list[str] = []
+    for qv in (
+        base_name,
+        base_name.replace('.', '_'),
+        base_name.replace(' ', '-'),
+    ):
+        qv_s = qv.strip()
+        if qv_s and qv_s not in query_variants:
+            query_variants.append(qv_s)
 
     base_lower = base_name.lower()
     base_norm = _norm_model_token(base_name)
-    exact_matches: list[tuple[int, str, str]] = []
-    norm_matches: list[tuple[int, str, str]] = []
+    exact_matches: list[tuple[int, int, str, str]] = []
+    norm_matches: list[tuple[int, int, str, str]] = []
 
-    for item in payload:
-        if not isinstance(item, dict):
+    for qv in query_variants:
+        url = (
+            'https://huggingface.co/api/models'
+            f'?search={quote_plus(qv)}&limit=25&sort=downloads&direction=-1'
+        )
+        try:
+            payload = fetch(url)
+        except Exception:
             continue
-        mid = str(item.get('id') or item.get('modelId') or '').strip()
-        if '/' not in mid:
+        if not isinstance(payload, list):
             continue
-        org, repo = mid.split('/', 1)
-        org = org.strip()
-        repo = repo.strip()
-        if not org or not repo:
-            continue
-        downloads = int(item.get('downloads') or 0)
-        if repo.lower() == base_lower:
-            exact_matches.append((downloads, mid, org))
-        elif len(base_norm) >= 4 and _norm_model_token(repo) == base_norm:
-            norm_matches.append((downloads, mid, org))
+
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get('id') or item.get('modelId') or '').strip()
+            if '/' not in mid:
+                continue
+            org, repo = mid.split('/', 1)
+            org = org.strip()
+            repo = repo.strip()
+            if not org or not repo:
+                continue
+            downloads = int(item.get('downloads') or 0)
+            is_official = 0 if _is_hf_quant_mirror(mid) else 1
+            if repo.lower() == base_lower:
+                exact_matches.append((is_official, downloads, mid, org))
+            elif len(base_norm) >= 4 and _norm_model_token(repo) == base_norm:
+                norm_matches.append((is_official, downloads, mid, org))
+        if exact_matches or norm_matches:
+            break
 
     chosen: tuple[str, str] | None = None
     if exact_matches:
-        exact_matches.sort(key=lambda x: x[0], reverse=True)
-        _, mid, org = exact_matches[0]
+        exact_matches.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        _, _, mid, org = exact_matches[0]
         chosen = (mid, org)
     elif norm_matches:
-        norm_matches.sort(key=lambda x: x[0], reverse=True)
-        _, mid, org = norm_matches[0]
+        norm_matches.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        _, _, mid, org = norm_matches[0]
         chosen = (mid, org)
 
     if hf_fetcher is None:
         _HF_MODEL_CACHE[cache_key] = chosen
     return chosen
+
+
+def resolve_models_dev_id(
+    model_raw: str,
+    *,
+    developer: str | None = None,
+    models_dev_fetcher: Callable[[str], Any] | None = None,
+    timeout: float = 5.0,
+) -> tuple[str, str, bool] | None:
+    """Resolve a model against ``https://models.dev/api.json``.
+
+    Returns ``(canonical_id, developer, open_weights)`` or ``None``.
+    """
+    global _MODELS_DEV_CACHE
+    if models_dev_fetcher is None and (
+        os.environ.get('PYTEST_CURRENT_TEST')
+        or os.environ.get('LEAGENT_DISABLE_HF_LOOKUP') == '1'
+    ):
+        return None
+
+    base_name, _ = strip_model_qualifiers(model_raw)
+    if not base_name or len(base_name) < 2:
+        return None
+
+    if models_dev_fetcher is not None:
+        try:
+            catalog_data = models_dev_fetcher('https://models.dev/api.json')
+        except Exception:
+            return None
+    else:
+        if _MODELS_DEV_CACHE is None:
+            try:
+                _MODELS_DEV_CACHE = _default_hf_model_search('https://models.dev/api.json', timeout=timeout)
+            except Exception:
+                _MODELS_DEV_CACHE = {}
+        catalog_data = _MODELS_DEV_CACHE
+
+    if not isinstance(catalog_data, dict):
+        return None
+
+    raw_lower = base_name.strip().lower()
+    raw_tail = raw_lower.split('/', 1)[1] if '/' in raw_lower else raw_lower
+    raw_norm = _norm_model_token(raw_tail)
+    dev_lower = (developer or '').strip().lower()
+
+    best: tuple[int, str, str, bool] | None = None
+    for prov_key, prov_obj in catalog_data.items():
+        if not isinstance(prov_obj, dict):
+            continue
+        models_map = prov_obj.get('models')
+        if not isinstance(models_map, dict):
+            continue
+        prov_id = str(prov_obj.get('id') or prov_key).strip()
+        for mid_key, m_obj in models_map.items():
+            if not isinstance(m_obj, dict):
+                continue
+            m_id = str(m_obj.get('id') or mid_key).strip()
+            m_name = str(m_obj.get('name') or m_id).strip()
+            full_id = m_id if '/' in m_id else f'{prov_id}/{m_id}'
+            m_tail = m_id.split('/', 1)[1].lower() if '/' in m_id else m_id.lower()
+            score = 0
+            if full_id.lower() == raw_lower or m_tail == raw_tail:
+                score = 3
+            elif m_name.lower() == raw_tail:
+                score = 2
+            elif len(raw_norm) >= 4 and (_norm_model_token(m_tail) == raw_norm or _norm_model_token(m_name) == raw_norm):
+                score = 1
+            if score == 0:
+                continue
+            if dev_lower and (prov_id.lower() == dev_lower or dev_lower in prov_id.lower()):
+                score += 1
+            open_w = bool(m_obj.get('open_weights', False))
+            cand = (score, full_id, prov_id, open_w)
+            if best is None or cand[0] > best[0]:
+                best = cand
+
+    if best is None:
+        return None
+    return best[1], best[2], best[3]
+
+
+_EEE_SEED_MODELS_CACHE: list[dict[str, Any]] | None = None
+_EEE_SEED_API_URL = (
+    'https://api.github.com/repos/evaleval/eval-entity-registry/contents/seed/models/sources'
+)
+
+
+def _load_eee_github_seed_models(
+    *,
+    seed_fetcher: Callable[[str], Any] | None = None,
+    timeout: float = 5.0,
+) -> list[dict[str, Any]]:
+    """Fetch fresh model cards from evaleval/eval-entity-registry seed/models/sources."""
+    global _EEE_SEED_MODELS_CACHE
+    if seed_fetcher is None and (
+        os.environ.get('PYTEST_CURRENT_TEST')
+        or os.environ.get('LEAGENT_DISABLE_HF_LOOKUP') == '1'
+    ):
+        return []
+    if seed_fetcher is None and _EEE_SEED_MODELS_CACHE is not None:
+        return _EEE_SEED_MODELS_CACHE
+
+    fetch = seed_fetcher if seed_fetcher is not None else (lambda u: _default_hf_model_search(u, timeout=timeout))
+    cards: list[dict[str, Any]] = []
+    try:
+        listing = fetch(_EEE_SEED_API_URL)
+    except Exception:
+        listing = []
+
+    if isinstance(listing, list):
+        for entry in listing:
+            if not isinstance(entry, dict):
+                continue
+            dl_url = str(entry.get('download_url') or '').strip()
+            name = str(entry.get('name') or '').lower()
+            if not dl_url or not name.endswith('.json'):
+                continue
+            try:
+                data = fetch(dl_url)
+            except Exception:
+                continue
+            if isinstance(data, list):
+                cards.extend(c for c in data if isinstance(c, dict) and c.get('id'))
+            elif isinstance(data, dict):
+                if isinstance(data.get('models'), list):
+                    cards.extend(c for c in data['models'] if isinstance(c, dict) and c.get('id'))
+                elif isinstance(data.get('models'), dict):
+                    cards.extend(c for c in data['models'].values() if isinstance(c, dict) and c.get('id'))
+                elif data.get('id'):
+                    cards.append(data)
+
+    if seed_fetcher is None:
+        _EEE_SEED_MODELS_CACHE = cards
+    return cards
+
+
+def resolve_eee_github_seed_model(
+    model_raw: str,
+    *,
+    developer: str | None = None,
+    seed_fetcher: Callable[[str], Any] | None = None,
+    timeout: float = 5.0,
+) -> dict[str, Any] | None:
+    """Resolve a model against fresh ``evaleval/eval-entity-registry`` GitHub seed cards."""
+    base_name, _ = strip_model_qualifiers(model_raw)
+    if not base_name:
+        return None
+    cards = _load_eee_github_seed_models(seed_fetcher=seed_fetcher, timeout=timeout)
+    if not cards:
+        return None
+
+    raw_lower = base_name.strip().lower()
+    raw_norm = _norm_model_token(base_name)
+    dev_lower = (developer or '').strip().lower()
+
+    best: tuple[int, dict[str, Any]] | None = None
+    for card in cards:
+        cid = str(card.get('id') or '').strip()
+        cname = str(card.get('name') or cid).strip()
+        cdev = str(card.get('developer') or '').strip()
+        aliases = [str(a).strip().lower() for a in (card.get('aliases') or []) if isinstance(a, str)]
+        score = 0
+        if cid.lower() == raw_lower or cname.lower() == raw_lower:
+            score = 3
+        elif raw_lower in aliases:
+            score = 2
+        elif len(raw_norm) >= 4 and (
+            _norm_model_token(cid) == raw_norm
+            or _norm_model_token(cname) == raw_norm
+            or any(_norm_model_token(a) == raw_norm for a in aliases)
+        ):
+            score = 1
+        if score == 0:
+            continue
+        if dev_lower and (cdev.lower() == dev_lower or dev_lower in cdev.lower()):
+            score += 1
+        if best is None or score > best[0]:
+            best = (score, card)
+
+    if best is None:
+        return None
+    matched = copy.deepcopy(best[1])
+    details = matched.setdefault('additional_details', {})
+    if isinstance(details, dict):
+        details['eee_github_seed'] = 'true'
+    return matched
 
 
 def _infer_developer(
@@ -813,6 +1037,11 @@ def normalize_extracted_record(
         inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
             m_name, m_id, m_dev
         )
+        if details.get('hf_resolved') == 'true':
+            if inferred_deploy == 'unknown':
+                inferred_deploy = 'self_deployed'
+            if inferred_avail == 'unknown':
+                inferred_avail = 'open_weights'
         if details.get('deployment_type') not in _VALID_DEPLOY_TYPES or details.get('deployment_type') == 'unknown':
             details['deployment_type'] = inferred_deploy
         if details.get('model_availability') not in _VALID_AVAIL_TYPES or details.get('model_availability') == 'unknown':
@@ -1095,10 +1324,14 @@ class ModelResolver:
         catalog: CatalogStore,
         *,
         hf_fetcher: Callable[[str], Any] | None = None,
+        models_dev_fetcher: Callable[[str], Any] | None = None,
+        seed_fetcher: Callable[[str], Any] | None = None,
         enable_hf_lookup: bool = True,
     ) -> None:
         self.catalog = catalog
         self.hf_fetcher = hf_fetcher
+        self.models_dev_fetcher = models_dev_fetcher
+        self.seed_fetcher = seed_fetcher
         self.enable_hf_lookup = enable_hf_lookup
 
     def _dev_matches(self, card: dict[str, Any], dev_canon: str | None) -> bool:
@@ -1330,16 +1563,32 @@ class ModelResolver:
             if base_res.resolved:
                 return base_res
 
-        # 6. Hugging Face Hub canonical model lookup
+        # 6. Fresh evaleval/eval-entity-registry GitHub seed lookup
+        if self.enable_hf_lookup:
+            seed_card = resolve_eee_github_seed_model(
+                base_raw or raw,
+                developer=dev_canon or dev_clean,
+                seed_fetcher=self.seed_fetcher,
+            )
+            if seed_card is not None:
+                return ModelResolution(
+                    resolved=True,
+                    model_id=str(seed_card['id']),
+                    model_card=seed_card,
+                    strategy='eee_github_seed',
+                )
+
+        # 7. Hugging Face Hub canonical model lookup
         if self.enable_hf_lookup:
             hf_match = resolve_hf_model_id(base_raw or raw, hf_fetcher=self.hf_fetcher)
             if hf_match is not None:
                 hf_id, hf_dev = hf_match
-                inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+                inferred_deploy, _ = infer_model_deployment_and_availability(
                     base_raw or raw,
                     hf_id,
                     hf_dev,
                 )
+                eff_deploy = inferred_deploy if inferred_deploy != 'unknown' else 'self_deployed'
                 return ModelResolution(
                     resolved=True,
                     model_id=hf_id,
@@ -1349,11 +1598,35 @@ class ModelResolver:
                         'developer': hf_dev,
                         'aliases': [base_raw] if base_raw and base_raw != hf_id else [],
                         'settingAliases': [],
-                        'deployment_type': inferred_deploy,
-                        'model_availability': inferred_avail,
+                        'deployment_type': eff_deploy,
+                        'model_availability': 'open_weights',
                         'additional_details': {'hf_resolved': 'true'},
                     },
                     strategy='hf_hub',
+                )
+
+            # 8. models.dev API validation fallback
+            md_match = resolve_models_dev_id(
+                base_raw or raw,
+                developer=dev_canon or dev_clean,
+                models_dev_fetcher=self.models_dev_fetcher,
+            )
+            if md_match is not None:
+                md_id, md_dev, md_open_weights = md_match
+                return ModelResolution(
+                    resolved=True,
+                    model_id=md_id,
+                    model_card={
+                        'id': md_id,
+                        'name': base_raw or raw,
+                        'developer': md_dev,
+                        'aliases': [base_raw] if base_raw and base_raw != md_id else [],
+                        'settingAliases': [],
+                        'deployment_type': 'self_deployed' if md_open_weights else 'externally_managed',
+                        'model_availability': 'open_weights' if md_open_weights else 'closed_weights',
+                        'additional_details': {'models_dev_resolved': 'true'},
+                    },
+                    strategy='models_dev',
                 )
 
         # 7. Never silently fabricate missing model cards
@@ -1630,6 +1903,11 @@ def hydrate_thin_score(
         avail_type = inferred_avail
 
     model_details = _stringify_details(m_card.get('additional_details'))
+    if model_details.get('hf_resolved') == 'true':
+        if avail_type in ('', 'unknown'):
+            avail_type = 'open_weights'
+        if deploy_type in ('', 'unknown'):
+            deploy_type = 'self_deployed'
     model_details['deployment_type'] = deploy_type
     model_details['model_availability'] = avail_type
 

@@ -216,6 +216,17 @@ DEFAULT_SEED_FILES: dict[str, str] = {
     'discover/sources.json': json.dumps(
         {
             'version': 1,
+            'updated_at': '',
+            'settings': {
+                'allowed_tasks': ['llm'],
+                'on_disallowed_task': 'tag_and_ingest',
+                'daily_limits': {
+                    'paper': 10,
+                    'leaderboard': 5,
+                },
+                'trusted_eval_hosts': [],
+                'blocked_domains': [],
+            },
             'sources': [
                 {
                     'source_id': 'hf_daily_papers',
@@ -263,7 +274,7 @@ DEFAULT_SEED_FILES: dict[str, str] = {
                     'tier': 1,
                     'timeout_seconds': 30,
                     'max_items': 50,
-                    'config': {'categories': ['cs.CL', 'cs.LG', 'cs.AI', 'cs.CV', 'cs.RO']},
+                    'config': {'categories': ['cs.CL', 'cs.LG', 'cs.AI']},
                 },
                 {
                     'source_id': 'rss_newsletters',
@@ -272,6 +283,46 @@ DEFAULT_SEED_FILES: dict[str, str] = {
                     'timeout_seconds': 30,
                     'max_items': 50,
                     'config': {'feeds': []},
+                },
+                {
+                    'source_id': 'curated_web_hubs',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'hubs': []},
+                },
+                {
+                    'source_id': 'github_benchmarks',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 30,
+                    'config': {'min_stars': 50},
+                },
+                {
+                    'source_id': 'openreview_benchmarks',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'limit': 30},
+                },
+                {
+                    'source_id': 'eval_frameworks',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 50,
+                    'config': {'max_per_repo': 40, 'repos': []},
+                },
+                {
+                    'source_id': 'awesome_eval_lists',
+                    'enabled': True,
+                    'tier': 1,
+                    'timeout_seconds': 30,
+                    'max_items': 40,
+                    'config': {'max_per_list': 25, 'lists': []},
                 },
             ],
         },

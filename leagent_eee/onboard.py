@@ -27,6 +27,12 @@ from leagent_eee.discover.core import (
     is_off_topic_or_blocked,
     score_candidate,
 )
+from leagent_eee.discover.source_manager import load_sources_doc
+from leagent_eee.discover.task_classifier import (
+    classify_eval_task,
+    is_task_allowed,
+    stamp_task_additional_details,
+)
 from leagent_eee.extract.eee_normalizer import (
     ModelResolver,
     _infer_developer,
@@ -140,12 +146,15 @@ def _build_benchmark_card_from_record(
     last_row_count: int | None = None,
     last_checked: str = '',
     last_synced: str = '',
+    task: str = '',
 ) -> dict[str, Any]:
     sm = copy.deepcopy(rec.get('source_metadata')) if isinstance(rec.get('source_metadata'), dict) else {}
     sm.setdefault('source_type', 'documentation')
     sm.setdefault('source_organization_name', 'unspecified')
     sm.setdefault('evaluator_relationship', 'third_party')
     sm['additional_details'] = _stringify_details(sm.get('additional_details'))
+    if task:
+        sm['additional_details'].setdefault('task', task)
 
     el = copy.deepcopy(rec.get('eval_library')) if isinstance(rec.get('eval_library'), dict) else {}
     el_name = str(el.get('name') or 'unknown').strip() or 'unknown'
@@ -162,6 +171,8 @@ def _build_benchmark_card_from_record(
     }
     if 'additional_details' in sd:
         sd['additional_details'] = _stringify_details(sd.get('additional_details'))
+    if task:
+        sd.setdefault('additional_details', {})['task'] = task
 
     primary_mc = copy.deepcopy(first_er.get('metric_config')) if isinstance(first_er.get('metric_config'), dict) else {
         'metric_id': 'score',
@@ -232,6 +243,7 @@ def onboard_paper(
     *,
     organization: str = '',
     benchmark_hint: str = '',
+    task: str = '',
     config: LeagentConfig | None = None,
     backend: ModelBackend | None = None,
     publish: bool = False,
@@ -336,6 +348,7 @@ def onboard_paper(
                         links=links,
                         last_checked=now_iso,
                         last_synced=now_iso,
+                        task=task or classify_eval_task(eval_name, '', canon_url),
                     )
                 bench_cards[bid] = card
             else:
@@ -476,6 +489,9 @@ def onboard_paper(
                     errors.append(f'{model_lookup}: hydration failed ({h_res.reason})')
                 continue
 
+            eff_task = task or classify_eval_task(eval_name, '', canon_url if is_url else '')
+            stamp_task_additional_details(h_res.record, eff_task)
+
             repo_path, path_err = stage_path_for_record(
                 h_res.record,
                 default_collection=bid or 'paper',
@@ -601,6 +617,7 @@ def onboard_leaderboard(
     *,
     source_name: str,
     organization: str = 'unspecified',
+    task: str = '',
     adapter_dir: Path | None = None,
     config: LeagentConfig | None = None,
     backend: ModelBackend | None = None,
@@ -663,6 +680,7 @@ def onboard_leaderboard(
     if re.match(r'^https?://', source.strip(), re.IGNORECASE):
         links['leaderboard_url'] = canonicalize_url(source)
 
+    eff_task = task or classify_eval_task(eval_name, '', source)
     bench_card = _build_benchmark_card_from_record(
         sample_rec,
         benchmark_id=benchmark_id,
@@ -674,6 +692,7 @@ def onboard_leaderboard(
         last_row_count=build_res.records_count,
         last_checked=now_iso if not pr_gate else '',
         last_synced=now_iso if (publish and not cfg.dry_run and not pr_gate) else '',
+        task=eff_task,
     )
 
     eff_adapter_dir.mkdir(parents=True, exist_ok=True)
@@ -1073,6 +1092,8 @@ def onboard_discovered_queue(
     config: LeagentConfig | None = None,
     *,
     limit: int = 10,
+    paper_limit: int | None = None,
+    leaderboard_limit: int | None = None,
     kind: str = 'paper',
     adapter_dir: Path | None = None,
     backend: ModelBackend | None = None,
@@ -1089,6 +1110,12 @@ def onboard_discovered_queue(
     eff_store.init_repo_layout()
     eff_catalog = catalog or CatalogStore(eff_store)
     eff_datastore = datastore or DatastoreSync(cfg)
+
+    sources_doc = load_sources_doc(eff_store, persist_if_missing=False)
+    settings_cfg = sources_doc.get('settings') if isinstance(sources_doc.get('settings'), dict) else {}
+    allowed_tasks = settings_cfg.get('allowed_tasks') or ['llm']
+    on_disallowed_task = str(settings_cfg.get('on_disallowed_task') or 'tag_and_ingest').strip().lower()
+    daily_limits = settings_cfg.get('daily_limits') if isinstance(settings_cfg.get('daily_limits'), dict) else {}
 
     norm_kind = (kind or 'paper').strip().lower()
     if norm_kind not in {'paper', 'leaderboard', 'all'}:
@@ -1157,21 +1184,46 @@ def onboard_discovered_queue(
             continue
         if norm_kind == 'all' and not (is_paper or is_lb):
             continue
+
+        raw_meta = item.get('raw_meta') if isinstance(item.get('raw_meta'), dict) else {}
+        item_task = classify_eval_task(
+            str(item.get('title') or ''),
+            str(item.get('description') or ''),
+            url,
+            categories=raw_meta.get('categories'),
+            explicit_task=raw_meta.get('task'),
+        )
+        if isinstance(raw_meta, dict):
+            raw_meta['task'] = item_task
+        else:
+            item['raw_meta'] = {'task': item_task}
+        if not is_task_allowed(item_task, allowed_tasks) and on_disallowed_task == 'defer':
+            item['status'] = 'deferred_task'
+            continue
+
         if cid:
             seen_eligible_ids.add(cid)
         eligible.append(item)
 
-    eligible.sort(
-        key=lambda c: (
-            0 if _is_paper_candidate(c) else 1,
+    def _score_key(c: dict[str, Any]) -> tuple[float, float, int]:
+        return (
             float(c.get('stageB_score') or c.get('score') or 0.0),
             float(c.get('stageA_score') or 0.0),
             int(c.get('upvotes') or 0) + int(c.get('stars') or 0),
-        ),
-        reverse=True,
-    )
+        )
 
-    batch = _select_diverse_batch(eligible, max(0, int(limit)), max_per_host=2)
+    if norm_kind == 'all' and (paper_limit is not None or leaderboard_limit is not None):
+        eff_p_lim = max(0, int(paper_limit if paper_limit is not None else daily_limits.get('paper', 10)))
+        eff_l_lim = max(0, int(leaderboard_limit if leaderboard_limit is not None else daily_limits.get('leaderboard', 5)))
+        paper_elig = sorted([c for c in eligible if _is_paper_candidate(c)], key=_score_key, reverse=True)
+        lb_elig = sorted([c for c in eligible if _is_leaderboard_candidate(c)], key=_score_key, reverse=True)
+        batch = (
+            _select_diverse_batch(paper_elig, eff_p_lim, max_per_host=2)
+            + _select_diverse_batch(lb_elig, eff_l_lim, max_per_host=2)
+        )
+    else:
+        eligible.sort(key=_score_key, reverse=True)
+        batch = _select_diverse_batch(eligible, max(0, int(limit)), max_per_host=2)
     report = BatchOnboardReport(
         limit=max(0, int(limit)),
         kind=norm_kind,
@@ -1207,8 +1259,15 @@ def onboard_discovered_queue(
             cid = str(item.get('candidate_id') or '').strip()
             url = str(item.get('url') or '').strip()
             title = str(item.get('title') or '').strip()
-            org = str(item.get('org') or '').strip()
+            org = str(item.get('org') or item.get('organization') or '').strip()
+            raw_meta = item.get('raw_meta') if isinstance(item.get('raw_meta'), dict) else {}
+            item_task = str(raw_meta.get('task') or '').strip()
+            preferred_lb_url = str(raw_meta.get('preferred_leaderboard_url') or '').strip()
             is_paper = _is_paper_candidate(item)
+            if is_paper and preferred_lb_url:
+                # Paper has a live linked leaderboard/project URL: prefer adapter onboarding
+                url = preferred_lb_url
+                is_paper = False
             item_kind = 'paper' if is_paper else 'leaderboard'
             report.processed += 1
 
@@ -1218,6 +1277,7 @@ def onboard_discovered_queue(
                         url,
                         organization=org,
                         benchmark_hint=title,
+                        task=item_task,
                         candidate_id=cid or None,
                         config=cfg,
                         backend=backend,
@@ -1272,6 +1332,7 @@ def onboard_discovered_queue(
                         url,
                         source_name=sname,
                         organization=org or 'unspecified',
+                        task=item_task,
                         adapter_dir=adapter_dir,
                         candidate_id=cid or None,
                         config=cfg,
