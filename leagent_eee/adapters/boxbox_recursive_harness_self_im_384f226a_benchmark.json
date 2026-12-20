@@ -1,0 +1,118 @@
+{
+  "benchmark_id": "boxbox-recursive-harness-self-improvement-for-long-running-performance-optimization",
+  "evaluation_name": "Ablations on 14 PerfRace test tasks with a four-hour budget.",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "boxbox_recursive_harness_self_im_384f226a",
+  "source_id": "boxbox_recursive_harness_self_im_384f226a_leaderboard",
+  "source_metadata": {
+    "source_name": "BOXBOX Website Leaderboard",
+    "source_type": "documentation",
+    "source_organization_name": "Microsoft Research",
+    "source_organization_url": "https://microsoft.com",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "first_party",
+    "additional_details": {
+      "benchmark_description": "Recursive Harness Self-Improvement for Long-Running Performance Optimization",
+      "source_url": "https://johan-27b.github.io/boxbox-website",
+      "task": "other"
+    }
+  },
+  "source_data": {
+    "dataset_name": "PerfRace-Bench",
+    "source_type": "url",
+    "url": [
+      "https://johan-27b.github.io/boxbox-website"
+    ],
+    "additional_details": {
+      "table_caption": "Ablations on 14 PerfRace test tasks with a four-hour budget.",
+      "task": "other"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Harmonic mean of task-level geometric mean speedups over 4-hour budget",
+    "metric_id": "boxbox.speedup_at_4h",
+    "metric_name": "Speedup@4h",
+    "metric_kind": "speedup",
+    "metric_unit": "multiplier",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": "Infinity",
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "boxbox.speedup_at_4h": {
+      "evaluation_description": "Harmonic mean of task-level geometric mean speedups over 4-hour budget",
+      "metric_id": "boxbox.speedup_at_4h",
+      "metric_name": "Speedup@4h",
+      "metric_kind": "speedup",
+      "metric_unit": "multiplier",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": "Infinity",
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "boxbox.avg_cost": {
+      "evaluation_description": "Mean cumulative cost per test run at the four-hour endpoint",
+      "metric_id": "boxbox.avg_cost",
+      "metric_name": "Avg. Cost",
+      "metric_kind": "cost",
+      "metric_unit": "usd",
+      "metric_parameters": null,
+      "lower_is_better": true,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": "Infinity",
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "boxbox.speedup_per_dollar": {
+      "evaluation_description": "Mean of task-level speedup divided by mean model cost",
+      "metric_id": "boxbox.speedup_per_dollar",
+      "metric_name": "Speedup/$",
+      "metric_kind": "efficiency",
+      "metric_unit": "ratio",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": "Infinity",
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://johan-27b.github.io/boxbox-website"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 21
+}

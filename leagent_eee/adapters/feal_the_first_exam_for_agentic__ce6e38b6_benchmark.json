@@ -1,0 +1,84 @@
+{
+  "benchmark_id": "feal-the-first-exam-for-agentic-laboratories-project-site",
+  "evaluation_name": "FEAL: The First Exam for Agentic Laboratories",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "feal_the_first_exam_for_agentic__ce6e38b6",
+  "source_id": "feal_the_first_exam_for_agentic__ce6e38b6_leaderboard",
+  "source_metadata": {
+    "source_name": "FEAL Leaderboard",
+    "source_type": "documentation",
+    "source_organization_name": "Scale AI",
+    "source_organization_url": "https://scale.com",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "first_party",
+    "additional_details": {
+      "benchmark_description": "FEAL (The First Exam for Agentic Laboratories) evaluates frontier AI agents on complex scientific and agentic tasks across 90 experiments.",
+      "source_url": "https://labs.scale.com/lab-first-exam/leaderboard",
+      "task": "llm"
+    }
+  },
+  "source_data": {
+    "dataset_name": "FEAL Benchmark",
+    "source_type": "url",
+    "url": [
+      "https://labs.scale.com/lab-first-exam/leaderboard"
+    ],
+    "additional_details": {
+      "subset": "overall",
+      "task": "llm"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Overall pass rate across FEAL agentic laboratory experiments.",
+    "metric_id": "feal.overall",
+    "metric_name": "Overall Pass Rate",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "feal.overall": {
+      "evaluation_description": "Overall pass rate across FEAL agentic laboratory experiments.",
+      "metric_id": "feal.overall",
+      "metric_name": "Overall Pass Rate",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://labs.scale.com/lab-first-exam"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 8
+}
