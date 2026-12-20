@@ -280,3 +280,124 @@ def test_onboard_queue_respects_separate_paper_and_leaderboard_limits(tmp_path: 
     assert [c[0] for c in seen_calls].count('paper') == 2
     assert [c[0] for c in seen_calls].count('leaderboard') == 1
     assert all(c[1] == 'llm' for c in seen_calls)
+
+
+def test_onboard_queue_per_item_timeout_and_partial_progress(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    cfg = LeagentConfig(hf_token='hf_dummy', local_cache_dir=tmp_path, dry_run=True)
+    store = _make_store(tmp_path)
+    discovered = {
+        'version': 1,
+        'updated_at': '',
+        'seen': {},
+        'watch': [],
+        'papers': [
+            {
+                'candidate_id': 'p_slow',
+                'kind': 'paper',
+                'title': 'Slow LLM Paper',
+                'url': 'https://arxiv.org/abs/2501.99991',
+                'score': 0.99,
+                'raw_meta': {'task': 'llm'},
+            },
+            {
+                'candidate_id': 'p_fast',
+                'kind': 'paper',
+                'title': 'Fast LLM Paper',
+                'url': 'https://arxiv.org/abs/2501.99992',
+                'score': 0.90,
+                'raw_meta': {'task': 'llm'},
+            },
+        ],
+        'catalog': [],
+    }
+    store.write_json('discover/discovered.json', discovered)
+
+    def _fake_onboard_paper(url: str, **kw):
+        if '99991' in url:
+            time.sleep(2.0)
+        return MagicMock(success=True, published_count=1, quarantined_count=0, benchmark_id='b', errors=[])
+
+    monkeypatch.setattr('leagent_eee.onboard.onboard_paper', _fake_onboard_paper)
+
+    rep = onboard_discovered_queue(
+        cfg,
+        kind='paper',
+        limit=5,
+        per_item_timeout_seconds=1,
+        publish=False,
+        store=store,
+    )
+    assert rep.processed == 2
+    assert rep.failed == 1
+    assert rep.succeeded == 1
+    assert any('per_item_timeout_exceeded' in e for e in rep.errors)
+    # Slow item timed out and was marked reviewed, fast item succeeded, queue is now empty
+    assert rep.remaining_catalog == 0
+
+
+def test_onboard_discovered_queue_checkpoints_hf_per_item_and_isolates_failures(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = LeagentConfig(hf_token='hf_dummy', local_cache_dir=tmp_path, dry_run=True)
+    store = _make_store(tmp_path)
+
+    discovered = {
+        'version': 1,
+        'updated_at': '',
+        'papers': [],
+        'catalog': [
+            {
+                'candidate_id': 'lb_1',
+                'kind': 'leaderboard',
+                'url': 'https://example.org/lb1',
+                'title': 'LB One',
+                'stageB_score': 0.9,
+                'raw_meta': {'task': 'llm'},
+            },
+            {
+                'candidate_id': 'lb_2',
+                'kind': 'leaderboard',
+                'url': 'https://example.org/lb2',
+                'title': 'LB Two',
+                'stageB_score': 0.8,
+                'raw_meta': {'task': 'llm'},
+            },
+        ],
+    }
+    store.write_json('discover/discovered.json', discovered)
+
+    snapshots_during_lb2: list[int] = []
+
+    def _fake_onboard_lb(url: str, **kw):
+        if 'lb1' in url:
+            return MagicMock(
+                success=True,
+                published_count=5,
+                benchmark_id='lb_one',
+                adapter_key='lb_one',
+                errors=[],
+            )
+        # By the time lb2 starts, lb1 must already be checkpointed out of discovered.json
+        cur = store.read_json('discover/discovered.json')
+        snapshots_during_lb2.append(len(cur.get('catalog') or []))
+        raise RuntimeError('boom on lb2')
+
+    monkeypatch.setattr('leagent_eee.onboard.onboard_leaderboard', _fake_onboard_lb)
+
+    rep = onboard_discovered_queue(
+        cfg,
+        kind='leaderboard',
+        limit=5,
+        publish=False,
+        store=store,
+    )
+    assert rep.processed == 2
+    assert rep.succeeded == 1
+    assert rep.failed == 1
+    assert snapshots_during_lb2 == [1]
+    assert rep.remaining_catalog == 0
+
+
+

@@ -164,6 +164,18 @@ def build_parser() -> argparse.ArgumentParser:
         help='Maximum leaderboards to onboard when kind=all (default: from discover/sources.json, 5)',
     )
     p_oq.add_argument(
+        '--max-seconds',
+        type=int,
+        default=2100,
+        help='Soft wall-clock budget in seconds before stopping early and committing progress (default: 2100, 0=unlimited)',
+    )
+    p_oq.add_argument(
+        '--per-item-timeout',
+        type=int,
+        default=240,
+        help='Maximum seconds per candidate before timing out and moving on (default: 240, 0=unlimited)',
+    )
+    p_oq.add_argument(
         '--kind',
         choices=['paper', 'leaderboard', 'all'],
         default='paper',
@@ -370,6 +382,8 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             paper_limit=args.paper_limit,
             leaderboard_limit=args.leaderboard_limit,
+            max_seconds=args.max_seconds if args.max_seconds > 0 else None,
+            per_item_timeout_seconds=args.per_item_timeout if args.per_item_timeout > 0 else None,
             kind=args.kind,
             adapter_dir=Path(args.adapter_dir) if args.adapter_dir else None,
             publish=not args.dry_run,

@@ -81,7 +81,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          args=(onboard-queue --limit "${LIMIT}" --paper-limit "${PAPER_LIMIT}" --leaderboard-limit "${LEADERBOARD_LIMIT}" --kind "${KIND}" --adapter-dir leagent_eee/adapters --auto-register-models --json)
+          args=(onboard-queue --limit "${LIMIT}" --paper-limit "${PAPER_LIMIT}" --leaderboard-limit "${LEADERBOARD_LIMIT}" --max-seconds 2100 --per-item-timeout 240 --kind "${KIND}" --adapter-dir leagent_eee/adapters --auto-register-models --json)
           if [ "${DRY_RUN}" = "true" ]; then
             args+=(--dry-run)
           fi
@@ -89,7 +89,7 @@ jobs:
 
       - name: Check generated adapter artifacts
         id: changes
-        if: inputs.dry_run != true
+        if: always() && inputs.dry_run != true
         run: |
           set -euo pipefail
           changed="$(git status --porcelain -- 'leagent_eee/adapters/*_adapter.py' 'leagent_eee/adapters/*_benchmark.json')"
@@ -100,7 +100,7 @@ jobs:
           fi
 
       - name: Open Pull Request for generated adapters
-        if: inputs.dry_run != true && steps.changes.outputs.has_changes == 'true'
+        if: always() && inputs.dry_run != true && steps.changes.outputs.has_changes == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}

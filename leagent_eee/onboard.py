@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import copy
 import hashlib
 import json
 import re
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -1013,6 +1015,7 @@ class BatchOnboardReport:
     published_count: int = 0
     quarantined_count: int = 0
     remaining_catalog: int = 0
+    stopped_early: bool = False
     items: list[BatchOnboardItem] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -1094,6 +1097,8 @@ def onboard_discovered_queue(
     limit: int = 10,
     paper_limit: int | None = None,
     leaderboard_limit: int | None = None,
+    max_seconds: int | None = None,
+    per_item_timeout_seconds: int | None = None,
     kind: str = 'paper',
     adapter_dir: Path | None = None,
     backend: ModelBackend | None = None,
@@ -1233,60 +1238,113 @@ def onboard_discovered_queue(
 
     processed_ids: set[str] = set()
     processed_urls: set[str] = set()
+    started_at = time.monotonic()
 
-    with eff_store.batch(
-        f'Onboard discovered queue ({norm_kind}, {len(batch)} candidate(s))'
-    ):
-        for skipped_item, skip_reason in non_crawlable_items:
-            s_cid = str(skipped_item.get('candidate_id') or '').strip()
-            s_url = str(skipped_item.get('url') or '').strip()
-            s_title = str(skipped_item.get('title') or '').strip()
-            _mark_reviewed(
-                eff_store,
-                candidate_id=s_cid or None,
-                url=s_url,
-                title=s_title,
-                decision='rejected',
-                reason=skip_reason,
-            )
-            if s_cid:
-                processed_ids.add(s_cid)
-            s_canon = canonicalize_url(s_url) if '://' in s_url else s_url
-            if s_canon:
-                processed_urls.add(s_canon)
+    def _run_with_timeout(fn: Callable[[], Any]) -> Any:
+        if per_item_timeout_seconds is None or per_item_timeout_seconds <= 0:
+            return fn()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        fut = pool.submit(fn)
+        try:
+            return fut.result(timeout=float(per_item_timeout_seconds))
+        except concurrent.futures.TimeoutError as exc:
+            fut.cancel()
+            raise TimeoutError(
+                f'per_item_timeout_exceeded ({per_item_timeout_seconds}s)'
+            ) from exc
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
-        for item in batch:
-            cid = str(item.get('candidate_id') or '').strip()
-            url = str(item.get('url') or '').strip()
-            title = str(item.get('title') or '').strip()
-            org = str(item.get('org') or item.get('organization') or '').strip()
-            raw_meta = item.get('raw_meta') if isinstance(item.get('raw_meta'), dict) else {}
-            item_task = str(raw_meta.get('task') or '').strip()
-            preferred_lb_url = str(raw_meta.get('preferred_leaderboard_url') or '').strip()
-            is_paper = _is_paper_candidate(item)
-            if is_paper and preferred_lb_url:
-                # Paper has a live linked leaderboard/project URL: prefer adapter onboarding
-                url = preferred_lb_url
-                is_paper = False
-            item_kind = 'paper' if is_paper else 'leaderboard'
-            report.processed += 1
+    def _flush_discovered_checkpoint() -> None:
+        if not (processed_ids or processed_urls):
+            report.remaining_catalog = len(catalog_items) + len(papers_items)
+            return
 
+        def _keep(entry: dict[str, Any]) -> bool:
+            cid_i = str(entry.get('candidate_id') or '').strip()
+            u_i = str(entry.get('url') or '').strip()
+            cu_i = canonicalize_url(u_i) if '://' in u_i else u_i
+            return cid_i not in processed_ids and cu_i not in processed_urls
+
+        remaining_catalog = [entry for entry in catalog_items if _keep(entry)]
+        remaining_papers = [entry for entry in papers_items if _keep(entry)]
+        discovered_doc['catalog'] = remaining_catalog
+        discovered_doc['papers'] = remaining_papers
+        discovered_doc['updated_at'] = _now_iso()
+        eff_store.write_json(
+            'discover/discovered.json',
+            discovered_doc,
+            commit_message=f'Processed {report.processed} discovered candidate(s) via onboard-queue',
+        )
+        report.remaining_catalog = len(remaining_catalog) + len(remaining_papers)
+
+    if non_crawlable_items:
+        with eff_store.batch(
+            f'Reject {len(non_crawlable_items)} non-crawlable discovered candidate(s)'
+        ):
+            for skipped_item, skip_reason in non_crawlable_items:
+                s_cid = str(skipped_item.get('candidate_id') or '').strip()
+                s_url = str(skipped_item.get('url') or '').strip()
+                s_title = str(skipped_item.get('title') or '').strip()
+                _mark_reviewed(
+                    eff_store,
+                    candidate_id=s_cid or None,
+                    url=s_url,
+                    title=s_title,
+                    decision='rejected',
+                    reason=skip_reason,
+                )
+                if s_cid:
+                    processed_ids.add(s_cid)
+                s_canon = canonicalize_url(s_url) if '://' in s_url else s_url
+                if s_canon:
+                    processed_urls.add(s_canon)
+            _flush_discovered_checkpoint()
+    else:
+        report.remaining_catalog = len(catalog_items) + len(papers_items)
+
+    for item in batch:
+        if max_seconds is not None and max_seconds > 0 and (time.monotonic() - started_at) >= max_seconds:
+            report.stopped_early = True
+            break
+
+        cid = str(item.get('candidate_id') or '').strip()
+        orig_url = str(item.get('url') or '').strip()
+        url = orig_url
+        title = str(item.get('title') or '').strip()
+        org = str(item.get('org') or item.get('organization') or '').strip()
+        raw_meta = item.get('raw_meta') if isinstance(item.get('raw_meta'), dict) else {}
+        item_task = str(raw_meta.get('task') or '').strip()
+        preferred_lb_url = str(raw_meta.get('preferred_leaderboard_url') or '').strip()
+        is_paper = _is_paper_candidate(item)
+        if is_paper and preferred_lb_url:
+            # Paper has a live linked leaderboard/project URL: prefer adapter onboarding
+            url = preferred_lb_url
+            is_paper = False
+        item_kind = 'paper' if is_paper else 'leaderboard'
+        report.processed += 1
+
+        with eff_store.batch(
+            f'Onboard {item_kind} candidate {cid or title or url}'
+        ):
             try:
                 if is_paper:
-                    res_p = onboard_paper(
-                        url,
-                        organization=org,
-                        benchmark_hint=title,
-                        task=item_task,
-                        candidate_id=cid or None,
-                        config=cfg,
-                        backend=backend,
-                        publish=publish,
-                        auto_register_models=auto_register_models,
-                        min_published_models=2,
-                        max_quarantine_ratio=0.6,
-                        store=eff_store,
-                        catalog=eff_catalog,
+                    res_p = _run_with_timeout(
+                        lambda: onboard_paper(
+                            url,
+                            organization=org,
+                            benchmark_hint=title,
+                            task=item_task,
+                            candidate_id=cid or None,
+                            config=cfg,
+                            backend=backend,
+                            publish=publish,
+                            auto_register_models=auto_register_models,
+                            min_published_models=2,
+                            max_quarantine_ratio=0.6,
+                            store=eff_store,
+                            catalog=eff_catalog,
+                        )
                     )
                     if res_p.success:
                         report.succeeded += 1
@@ -1328,19 +1386,21 @@ def onboard_discovered_queue(
                         )
                 else:
                     sname = title or _slugify(urlparse(url).netloc or 'leaderboard')
-                    res_l = onboard_leaderboard(
-                        url,
-                        source_name=sname,
-                        organization=org or 'unspecified',
-                        task=item_task,
-                        adapter_dir=adapter_dir,
-                        candidate_id=cid or None,
-                        config=cfg,
-                        backend=backend,
-                        publish=publish,
-                        pr_gate=pr_gate,
-                        store=eff_store,
-                        catalog=eff_catalog,
+                    res_l = _run_with_timeout(
+                        lambda: onboard_leaderboard(
+                            url,
+                            source_name=sname,
+                            organization=org or 'unspecified',
+                            task=item_task,
+                            adapter_dir=adapter_dir,
+                            candidate_id=cid or None,
+                            config=cfg,
+                            backend=backend,
+                            publish=publish,
+                            pr_gate=pr_gate,
+                            store=eff_store,
+                            catalog=eff_catalog,
+                        )
                     )
                     if res_l.success:
                         report.succeeded += 1
@@ -1404,29 +1464,10 @@ def onboard_discovered_queue(
 
             if cid:
                 processed_ids.add(cid)
-            canon_url = canonicalize_url(url) if '://' in url else url
-            if canon_url:
-                processed_urls.add(canon_url)
-
-        if processed_ids or processed_urls:
-            def _keep(item: dict[str, Any]) -> bool:
-                cid_i = str(item.get('candidate_id') or '').strip()
-                u_i = str(item.get('url') or '').strip()
-                cu_i = canonicalize_url(u_i) if '://' in u_i else u_i
-                return cid_i not in processed_ids and cu_i not in processed_urls
-
-            remaining_catalog = [item for item in catalog_items if _keep(item)]
-            remaining_papers = [item for item in papers_items if _keep(item)]
-            discovered_doc['catalog'] = remaining_catalog
-            discovered_doc['papers'] = remaining_papers
-            discovered_doc['updated_at'] = _now_iso()
-            eff_store.write_json(
-                'discover/discovered.json',
-                discovered_doc,
-                commit_message=f'Processed {report.processed} discovered candidate(s) via onboard-queue',
-            )
-            report.remaining_catalog = len(remaining_catalog) + len(remaining_papers)
-        else:
-            report.remaining_catalog = len(catalog_items) + len(papers_items)
+            for u_done in (orig_url, url):
+                canon_u = canonicalize_url(u_done) if '://' in u_done else u_done
+                if canon_u:
+                    processed_urls.add(canon_u)
+            _flush_discovered_checkpoint()
 
     return report
