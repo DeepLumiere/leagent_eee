@@ -400,4 +400,95 @@ def test_onboard_discovered_queue_checkpoints_hf_per_item_and_isolates_failures(
     assert rep.remaining_catalog == 0
 
 
+def test_adapter_builder_prompt_and_contract_follow_every_eval_ever_helpers() -> None:
+    from leagent_eee.adapter_builder import (
+        _build_initial_prompt,
+        _check_adapter_code_contract,
+    )
+
+    prompt = _build_initial_prompt(
+        resolved_source='https://example.org/lb',
+        collection='demo',
+        organization='DemoOrg',
+        schema_ver='0.3.0',
+        preview='preview',
+    )
+    assert 'every_eval_ever.helpers' in prompt
+    assert 'SourceConversionResult' in prompt
+    assert 'save_evaluation_logs' in prompt
+    assert 'raw_capture' in prompt
+    assert 'NEVER invent static fallback rows' in prompt
+
+    assert 'banned_dependency' in _check_adapter_code_contract(
+        'import pandas\ndef parse_args(argv=None): pass\n# --output-dir --emit-source-version'
+    )
+    assert 'missing top-level parse_args' in _check_adapter_code_contract(
+        'print("hi") # --output-dir --emit-source-version'
+    )
+    assert (
+        _check_adapter_code_contract(
+            'def parse_args(argv=None):\n    return ("--output-dir", "--emit-source-version")\n'
+        )
+        == ''
+    )
+
+
+def test_adapter_builder_and_pdf_scraper_reject_non_eval_sources(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+    from leagent_eee.adapter_builder import build_adapter_from_structured_source
+    from leagent_eee.discover.core import is_off_topic_or_blocked
+    from leagent_eee.pdf_scraper import scrape_pdf_to_eee
+
+    # 1. Deterministic product-pitch URL/phrase filter
+    assert (
+        is_off_topic_or_blocked('https://acme.ai/pricing', 'Acme AI Platform', 'Book a demo today')
+        == 'product_pitch_or_marketing'
+    )
+    assert is_off_topic_or_blocked('https://acme.ai/benchmark', 'Acme Eval Benchmark', 'MMLU scores') == ''
+
+    # 2. Adapter builder rejects non-eval via reject_source action without running subprocess
+    cfg = LeagentConfig(hf_token='hf_dummy', local_cache_dir=tmp_path, dry_run=True)
+    store = _make_store(tmp_path)
+    html_file = tmp_path / 'pitch.html'
+    html_file.write_text('<html><body><h1>Acme AI Platform</h1><p>Book a demo</p></body></html>', encoding='utf-8')
+
+    fake_backend = MagicMock()
+    fake_backend.generate.return_value = SimpleNamespace(
+        text=json.dumps({'action': 'reject_source', 'reason': 'product_pitch: marketing landing page'})
+    )
+    res_b = build_adapter_from_structured_source(
+        str(html_file),
+        collection='acme_pitch',
+        organization='Acme',
+        config=cfg,
+        backend=fake_backend,
+        local_adapter_dir=tmp_path / 'adapters',
+        save_to_state=False,
+        store=store,
+    )
+    assert res_b.success is False
+    assert res_b.rejected_reason == 'product_pitch: marketing landing page'
+    assert res_b.saved_adapter_path is None
+    assert any('rejected_non_eval' in e for e in res_b.errors)
+
+    # 3. PDF scraper rejects product pitch / non-eval cleanly
+    monkeypatch.setattr('leagent_eee.pdf_scraper.extract_pdf_text', lambda p: ('Book a demo today!', 2))
+    fake_pdf_backend = MagicMock()
+    fake_pdf_backend.generate.return_value = SimpleNamespace(
+        text='{"rejected_reason": "product_pitch: sales brochure", "benchmark": {}, "rows": []}',
+        parsed={'rejected_reason': 'product_pitch: sales brochure', 'benchmark': {}, 'rows': []},
+    )
+    res_p = scrape_pdf_to_eee(
+        str(tmp_path / 'brochure.pdf'),
+        config=cfg,
+        backend=fake_pdf_backend,
+    )
+    assert res_p.valid_files == []
+    assert any('rejected_non_eval: product_pitch: sales brochure' in e for e in res_p.errors)
+
+
+
+
 

@@ -323,6 +323,8 @@ def scrape_pdf_to_eee(
         '3. Resolve relative labels like "Ours", "Our method", or "Proposed" to the paper\'s actual named model/method. NEVER output "Ours", "Proposed", "Baseline", "Human", "Average", placeholder strings, or dummy 0.0 scores. Omit unnamed ablation, non-numeric, or summary/mean rows.\n'
         '4. In "benchmark", set "evaluation_name", "source_organization_name", "evaluator_relationship" ("first_party" or "third_party"), '
         '"description", and "metric_configs" keyed by each metric name in "scores" with {metric_id, metric_name, metric_kind, metric_unit, lower_is_better, score_type, min_score, max_score}.\n'
+        '5. If the PDF is just releasing/pitching a product, tool, SDK, framework, or dataset without quantitative AI model evaluation tables on named benchmarks (a genuine model card/paper with real benchmark tables IS valid), '
+        'do NOT fabricate scores — return {"rejected_reason": "<product_pitch|raw_dataset_no_scores|not_an_eval>: <brief reason>", "benchmark": {}, "rows": []}.\n'
         f'Schema version target: {schema_ver}.\n'
     )
     sys_msg = (
@@ -374,6 +376,14 @@ def scrape_pdf_to_eee(
             source=pdf_url_or_path,
             pages_read=pages_read,
             errors=[f'ai_non_json: {raw_preview}'],
+        )
+
+    if isinstance(resp.parsed, dict) and resp.parsed.get('rejected_reason'):
+        rej = str(resp.parsed.get('rejected_reason') or '').strip()
+        return PdfScrapeResult(
+            source=pdf_url_or_path,
+            pages_read=pages_read,
+            errors=[f'rejected_non_eval: {rej}'],
         )
 
     raw_records = _expand_compact_extraction(

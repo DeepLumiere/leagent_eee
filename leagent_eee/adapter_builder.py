@@ -55,6 +55,7 @@ class AdapterBuildResult:
     state_repo_path: str = ''
     records_count: int = 0
     exploration_steps: int = 0
+    rejected_reason: str = ''
     valid_files: list[tuple[str, Path]] = field(default_factory=list)
     validation_reports: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -242,10 +243,9 @@ def _build_initial_prompt(
     preview: str,
 ) -> str:
     full_eval_schema = json.dumps(schema_json('eval.schema.json'), separators=(',', ':'))
-    full_instance_schema = json.dumps(schema_json('instance_level_eval.schema.json'), separators=(',', ':'))
     return (
         'You are building a complete, production-ready Python 3.12+ EveryEvalEver (EEE) adapter script '
-        'for the leaderboard/data source below.\n\n'
+        'following the exact structure of `every_eval_ever/adapters/`.\n\n'
         f'SOURCE: {resolved_source}\n'
         f'COLLECTION / BENCHMARK_NAME: {collection}\n'
         f'ORGANIZATION: {organization}\n'
@@ -260,45 +260,79 @@ def _build_initial_prompt(
         '- {"action": "get_html_snippet", "url": "...", "offset": 0, "limit": 4000}\n'
         'When you have explored all relevant tables/endpoints and are ready, return either:\n'
         '- {"action": "write_adapter", "code": "<full python script>"}\n'
+        '- {"action": "reject_source", "reason": "<category>: <1-sentence explanation>"}  (if SOURCE is NOT a real AI model evaluation)\n'
         'OR raw Python code directly (no markdown fences).\n\n'
-        'STRICT ADAPTER CONTRACT:\n'
+        'EVALUATION RELEVANCE GATE (REJECT NON-EVALS IMMEDIATELY — DO NOT FORCE-FIT):\n'
+        'Before writing any adapter code, verify that SOURCE actually reports quantitative evaluation scores/metrics '
+        'of AI models or agents on named benchmarks/tasks (a leaderboard, benchmark results table, or model evaluation log). '
+        'Note: a genuine model release page/card that includes real benchmark score tables IS valid; however, if SOURCE is just '
+        'releasing/pitching a product, tool, SDK, framework, or dataset without real model evaluation results, DO NOT invent '
+        'synthetic metrics or force-map unrelated properties into EvaluationResults — return '
+        '{"action": "reject_source", "reason": "<category>: <1-sentence explanation>"} immediately:\n'
+        '- product_pitch: product, tool, SDK, agent platform, or commercial launch/landing page (including vague promotional claims) without a real benchmark evaluation table.\n'
+        '- raw_dataset_no_scores: a training/QA/3D-asset/media/corpus dataset (e.g. raw prompts, images, recordings, assets) with NO evaluated model scores.\n'
+        '- not_an_eval: docs, tutorial, blog post, crawler/domain stats, or repository README without model evaluation results.\n'
+        '- unusable_source: login-gated, empty JS shell, or broken page with no extractable evaluation table/API.\n\n'
+        'STRICT `every_eval_ever/adapters/` CONTRACT (NO STATIC BLOAT):\n'
         '1. Expose `parse_args(argv: list[str] | None = None)` supporting `--output-dir` (required unless '
-        '`--emit-source-version` is set) and `--emit-source-version` (prints a version/hash string and exits 0).\n'
-        '2. Actually fetch/read ALL rows, ALL relevant result tables, and ALL pages/endpoints from SOURCE. '
-        'NEVER stop at just the first table if the page has multiple result tables (e.g. overall summary + per-skill/category '
-        'breakdowns + knowledge/type splits + efficiency metrics); merge all metrics for each model into its `evaluation_results` list, '
-        'and if sub-benchmarks/pages are present, extract them too. NEVER hardcode sample rows.\n'
-        '3. When making HTTP requests in the adapter, pass a standard browser `User-Agent` header so sites do not return 403.\n'
-        '4. Write one JSON file per (benchmark, model) at:\n'
-        '   `<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`\n'
-        '   If using `every_eval_ever.helpers.io.datastore_repo_file_path`, its exact signature is:\n'
-        '   `datastore_repo_file_path(collection, model_id, developer, filename)` (4 positional args, returns `data/...`), '
-        'or simply construct `Path(args.output_dir) / benchmark_slug / developer_slug / model_slug / f"{uuid.uuid4()}.json"`.\n'
-        '5. Produce RICH, DETAILED JSON records (never minimal skeletons):\n'
-        '   - Include a separate `EvaluationResult` entry in `evaluation_results` for EVERY reported metric/column across ALL result tables '
-        '(e.g. overall mean, Best of N, Pass@k, per-category/per-skill scores, knowledge/type splits, and efficiency/cost metrics like turns, tool calls, minutes, tokens).\n'
-        '   - Populate `metric_config.evaluation_description`, `metric_config.metric_kind`, `metric_config.metric_unit`, and `evaluation_result_id`.\n'
-        '   - When confidence intervals (e.g. `95% CI: 0.742 to 0.817`), standard errors, or sample counts (`n=478`) are reported, populate '
-        '`score_details.uncertainty.confidence_interval` (`lower`, `upper`, `confidence_level`) and `score_details.details` (all values strings).\n'
-        '   - When effort/reasoning/config columns are reported, populate `generation_config.additional_details` (all values strings).\n'
-        '   - Populate `source_metadata.additional_details` with benchmark overview, task taxonomy/categories, or methodology notes found on the page (all values strings).\n'
-        '   - Use the exact enum values from `eval.schema.json` (never leave `unknown` when known): '
-        'e.g. `model_info.additional_details.model_availability` (`open_weights` | `closed_weights` | `unknown`), '
-        '`model_info.additional_details.deployment_type` (`self_deployed` | `externally_managed` | `unknown`), '
-        '`source_metadata.source_type` (`documentation` | `evaluation_run`), '
-        '`source_metadata.evaluator_relationship` (`first_party` | `third_party` | `collaborative` | `other`), '
-        '`metric_config.score_type` (`binary` | `continuous` | `levels`). '
-        'For proprietary API models (Claude, GPT, o1/o3/o4, Gemini, Grok, etc.) set `closed_weights` + `externally_managed`; '
-        'for open-weights models (Llama, Qwen, DeepSeek, Mistral, Gemma, Phi, etc.) set `open_weights`.\n'
-        '   - Validate each record with `every_eval_ever.eval_types.EvaluationLog.model_validate(rec)` before writing, '
-        'ensuring strict compliance with EEE v0.3.0 (no `<...>` placeholders, all `additional_details` and `score_details.details` values strings).\n'
-        '6. Use ONLY Python stdlib (`html.parser`, `json`, `csv`, `re`, `urllib`) + `httpx`/`requests`/`bs4` (`BeautifulSoup`)/`every_eval_ever`. '
+        '`--emit-source-version` is set) and `--emit-source-version`.\n'
+        '   - `--emit-source-version` MUST compute and print an upstream source state token (e.g. commit SHA, ETag/Last-Modified, '
+        'or `hashlib.sha256(raw_bytes).hexdigest()[:16]` of the fetched source) and exit 0. NEVER print a static hardcoded version string.\n'
+        '2. Use `every_eval_ever.helpers` and `every_eval_ever.eval_types` instead of hand-rolling raw dicts or duplicate boilerplate:\n'
+        '   - Fetching & raw capture: use `fetch_json` / `fetch_csv` from `every_eval_ever.helpers`, or call `raw_capture.record(...)` '
+        'for custom HTTP/HTML fetches (pass a standard browser `User-Agent` header).\n'
+        '   - Identity & validation helpers: use `get_developer`, `get_model_id`, `require_identity`, `require_finite_number`, `SCHEMA_VERSION` '
+        'from `every_eval_ever.helpers` instead of duplicating large static model/developer lookup tables.\n'
+        '   - Typed models: build `EvaluationLog`, `EvaluationResult`, `MetricConfig`, `ModelInfo`, `ScoreDetails`, `SourceDataUrl`, '
+        '`SourceMetadata`, `Uncertainty`, `ConfidenceInterval` from `every_eval_ever.eval_types` (or `make_evaluation_log`, '
+        '`make_evaluation_result`, `make_metric_config`, `make_model_info`, `make_source_metadata` from `every_eval_ever.helpers`).\n'
+        '   - Output & error accounting: write logs with `save_evaluation_logs(...)` (using `EvaluationLogOutput` or '
+        '`<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`), track dropped/invalid rows with '
+        '`SourceConversionResult` + `SourceRecordFailure` + `save_failure_report(..., default_failure_report_path(...))`, '
+        'and exit non-zero (`sys.exit(1)`) if 0 records are produced or rows fail.\n'
+        '3. NEVER invent static fallback rows, sample/dummy records, or synthetic default scores when a table or endpoint fails to parse; '
+        'fail loudly with a clear error instead.\n'
+        '4. Actually fetch/read ALL rows, ALL relevant result tables, and ALL pages/endpoints from SOURCE. '
+        'Merge all metrics for each model into its `evaluation_results` list, including CI/uncertainty, effort/reasoning '
+        '`generation_config.additional_details`, and `source_metadata.additional_details` (all `additional_details` and '
+        '`score_details.details` values must be strings). Use exact enums from `eval.schema.json`.\n'
+        '5. Use ONLY Python stdlib (`html.parser`, `json`, `csv`, `re`, `urllib`) + `httpx`/`requests`/`bs4` (`BeautifulSoup`)/`every_eval_ever`. '
         'Do NOT import `pandas`, `playwright`, or `selenium`.\n\n'
-        f'EEE Record Template:\n{json.dumps(RECORD_TEMPLATE, indent=2)}\n\n'
         f'FULL EEE AGGREGATE JSON SCHEMA (eval.schema.json):\n{full_eval_schema}\n\n'
-        f'FULL EEE INSTANCE-LEVEL JSON SCHEMA (instance_level_eval.schema.json):\n{full_instance_schema}\n\n'
         f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
     )
+
+
+_BANNED_ADAPTER_MODULES = frozenset({'pandas', 'playwright', 'selenium'})
+
+
+def _check_adapter_code_contract(code: str) -> str:
+    """Return an error string if generated adapter violates static/dependency rules, else ''."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return f'syntax_error: {exc}'
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split('.', 1)[0]
+                if top in _BANNED_ADAPTER_MODULES:
+                    return f'banned_dependency: do not import {top!r}'
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top = node.module.split('.', 1)[0]
+            if top in _BANNED_ADAPTER_MODULES:
+                return f'banned_dependency: do not import {top!r}'
+
+    has_parse_args = any(
+        isinstance(node, ast.FunctionDef) and node.name == 'parse_args'
+        for node in tree.body
+    )
+    if not has_parse_args:
+        return 'contract_error: missing top-level parse_args(argv=None)'
+    if '--output-dir' not in code or '--emit-source-version' not in code:
+        return 'contract_error: parse_args must support --output-dir and --emit-source-version'
+    return ''
 
 
 def build_adapter_from_structured_source(
@@ -414,16 +448,25 @@ def build_adapter_from_structured_source(
             )
             continue
 
+        if action_obj is not None and action_obj.get('action') == 'reject_source':
+            rej_reason = str(action_obj.get('reason') or 'not_an_eval').strip()
+            return AdapterBuildResult(
+                success=False,
+                adapter_key=adapter_key,
+                exploration_steps=exploration_steps,
+                rejected_reason=rej_reason,
+                errors=[f'rejected_non_eval: {rej_reason}'],
+            )
+
         if action_obj is not None and action_obj.get('action') == 'write_adapter':
             code = _strip_python_fences(str(action_obj.get('code') or ''))
         else:
             code = parsed_code
 
         fix_attempt += 1
-        try:
-            ast.parse(code)
-        except SyntaxError as exc:
-            last_error = f'syntax_error: {exc}'
+        contract_err = _check_adapter_code_contract(code)
+        if contract_err:
+            last_error = contract_err
             continue
 
         result = AdapterBuildResult(

@@ -652,6 +652,33 @@ def _host_matches(host: str, domain_set: frozenset[str] | tuple[str, ...]) -> bo
     return any(h == d or h.endswith(f'.{d}') for d in domain_set)
 
 
+_PRODUCT_PITCH_PATH_TOKENS = (
+    '/pricing',
+    '/book-demo',
+    '/request-demo',
+    '/contact-sales',
+    '/waitlist',
+    '/signup',
+)
+_PRODUCT_PITCH_PHRASES = (
+    'book a demo',
+    'request a demo',
+    'schedule a demo',
+    'enterprise pricing',
+    'start your free trial',
+    'contact sales',
+)
+_EVAL_KEEP_HINTS = (
+    'eval',
+    'benchmark',
+    'leaderboard',
+    'mmlu',
+    'swe-bench',
+    'arena',
+    'arxiv',
+)
+
+
 def is_off_topic_or_blocked(
     url: str,
     title: str = '',
@@ -660,6 +687,7 @@ def is_off_topic_or_blocked(
     """Return a non-empty rejection reason if ``url``/text is blocked or off-topic."""
     canon_url = canonicalize_url(url).lower()
     host = urlsplit(canon_url).netloc if canon_url else ''
+    path = urlsplit(canon_url).path if canon_url else ''
     if _host_matches(host, _BLOCKED_DOMAINS):
         return 'blocked_domain'
 
@@ -668,6 +696,13 @@ def is_off_topic_or_blocked(
     trusted_host = _host_matches(host, _TRUSTED_EVAL_HOSTS)
     if not trusted_host and any(term in words or term in text for term in _OFF_TOPIC_CONCEPT_TERMS):
         return 'off_topic_concept'
+    if not trusted_host:
+        has_eval_hint = any(h in canon_url or h in text for h in _EVAL_KEEP_HINTS)
+        if not has_eval_hint and (
+            any(tok in path for tok in _PRODUCT_PITCH_PATH_TOKENS)
+            or any(phrase in text for phrase in _PRODUCT_PITCH_PHRASES)
+        ):
+            return 'product_pitch_or_marketing'
     return ''
 
 
