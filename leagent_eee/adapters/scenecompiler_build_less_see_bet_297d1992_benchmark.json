@@ -1,0 +1,108 @@
+{
+  "benchmark_id": "scenecompiler-build-less-see-better-for-token-efficient-spatial-reasoning-over-videos",
+  "evaluation_name": "SceneCompiler_MMSI-Video-Bench",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "scenecompiler_build_less_see_bet_297d1992",
+  "source_id": "scenecompiler_build_less_see_bet_297d1992_leaderboard",
+  "source_metadata": {
+    "source_name": "SceneCompiler Leaderboard",
+    "source_type": "documentation",
+    "source_organization_name": "Visionary-Laboratoary",
+    "source_organization_url": "https://visionary-laboratory.github.io/SceneCompiler",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "Compared with the highest-scoring direct-video setting for each of the three backbones on the same long-video questions.",
+      "source_url": "https://visionary-laboratory.github.io/SceneCompiler",
+      "task": "multimodal"
+    }
+  },
+  "source_data": {
+    "dataset_name": "MMSI-Video-Bench",
+    "source_type": "url",
+    "url": [
+      "https://visionary-laboratory.github.io/SceneCompiler"
+    ],
+    "additional_details": {
+      "subset": "MMSI-Video-Bench",
+      "metric_type": "qa_gain",
+      "task": "multimodal"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "QA gain compared with highest-scoring direct-video setting on MMSI-Video-Bench.",
+    "metric_id": "scenecompiler.mmsi_video_bench.qa_gain",
+    "metric_name": "QA Gain",
+    "metric_kind": "accuracy",
+    "metric_unit": "points",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": -100.0,
+    "max_score": 100.0,
+    "llm_scoring": null,
+    "additional_details": {
+      "raw_reported_gain": "+4.57 to +8.13 pp"
+    }
+  },
+  "metrics": {
+    "scenecompiler.mmsi_video_bench.qa_gain": {
+      "evaluation_description": "QA gain compared with highest-scoring direct-video setting on MMSI-Video-Bench.",
+      "metric_id": "scenecompiler.mmsi_video_bench.qa_gain",
+      "metric_name": "QA Gain",
+      "metric_kind": "accuracy",
+      "metric_unit": "points",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": -100.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {
+        "raw_reported_gain": "+4.57 to +8.13 pp"
+      }
+    },
+    "scenecompiler.mmsi_video_bench.weighted_token_cost": {
+      "evaluation_description": "Weighted token cost ratio (input tokens plus five times output tokens, relative to direct-video setting) on MMSI-Video-Bench.",
+      "metric_id": "scenecompiler.mmsi_video_bench.weighted_token_cost",
+      "metric_name": "Weighted Token Cost Ratio",
+      "metric_kind": "efficiency",
+      "metric_unit": "ratio",
+      "metric_parameters": null,
+      "lower_is_better": true,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 10.0,
+      "llm_scoring": null,
+      "additional_details": {
+        "raw_reported_cost": "0.23–0.66x"
+      }
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://visionary-laboratory.github.io/SceneCompiler"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 2
+}

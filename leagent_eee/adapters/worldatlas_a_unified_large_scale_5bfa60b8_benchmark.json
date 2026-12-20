@@ -1,0 +1,84 @@
+{
+  "benchmark_id": "worldatlas-a-unified-large-scale-benchmark-for-world-generation-toward-world-intelligence-project-site",
+  "evaluation_name": "WorldAtlas: A Unified Large-Scale Benchmark for World Generation toward World Intelligence",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "worldatlas_a_unified_large_scale_5bfa60b8",
+  "source_id": "worldatlas_a_unified_large_scale_5bfa60b8_leaderboard",
+  "source_metadata": {
+    "source_name": "WorldAtlas: A Unified Large-Scale Benchmark for World Generation toward World Intelligence",
+    "source_type": "documentation",
+    "source_organization_name": "OpenEnvision",
+    "source_organization_url": "https://openenvision.org/WorldAtlas",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "WorldAtlas: A Unified Large-Scale Benchmark for World Generation toward World Intelligence.",
+      "source_url": "https://worldatlas.worldatlas-site.workers.dev/",
+      "task": "other"
+    }
+  },
+  "source_data": {
+    "dataset_name": "WorldAtlas Benchmark",
+    "source_type": "url",
+    "url": [
+      "https://worldatlas.worldatlas-site.workers.dev/"
+    ],
+    "additional_details": {
+      "subset": "WorldAtlas Score",
+      "task": "other"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Evaluation metric WorldAtlas Score on WorldAtlas benchmark.",
+    "metric_id": "worldatlas.worldatlas_score",
+    "metric_name": "WorldAtlas Score",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "worldatlas.worldatlas_score": {
+      "evaluation_description": "Evaluation metric WorldAtlas Score on WorldAtlas benchmark.",
+      "metric_id": "worldatlas.worldatlas_score",
+      "metric_name": "WorldAtlas Score",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://openenvision.org/WorldAtlas"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 1
+}
