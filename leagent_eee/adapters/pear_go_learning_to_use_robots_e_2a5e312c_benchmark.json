@@ -1,0 +1,101 @@
+{
+  "benchmark_id": "pear-go-learning-to-use-robots-efficiently",
+  "evaluation_name": "PEAR-Go: Learning to Use Robots Efficiently",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "pear_go_learning_to_use_robots_e_2a5e312c",
+  "source_id": "pear_go_learning_to_use_robots_e_2a5e312c_leaderboard",
+  "source_metadata": {
+    "source_name": "PEAR-Go Project Page",
+    "source_type": "documentation",
+    "source_organization_name": "National University of Singapore",
+    "source_organization_url": "https://czg1225.github.io/PEAR-Go-Project-Page",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "PEAR-Go: Learning to Use Robots Efficiently through atomic-task training and shorter context inference on LIBERO.",
+      "source_url": "https://czg1225.github.io/PEAR-Go-Project-Page",
+      "task": "llm"
+    }
+  },
+  "source_data": {
+    "dataset_name": "LIBERO-Atomic / LIBERO",
+    "source_type": "url",
+    "url": [
+      "https://czg1225.github.io/PEAR-Go-Project-Page"
+    ],
+    "additional_details": {
+      "subset": "Average",
+      "task": "llm"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Average success rate across LIBERO benchmark subsets with ACD",
+    "metric_id": "pear_go.libero.average_success",
+    "metric_name": "LIBERO Average Success (ACD)",
+    "metric_kind": "accuracy",
+    "metric_unit": "percent",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 100.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "pear_go.libero.average_success": {
+      "evaluation_description": "Average success rate across LIBERO benchmark subsets with ACD",
+      "metric_id": "pear_go.libero.average_success",
+      "metric_name": "LIBERO Average Success (ACD)",
+      "metric_kind": "accuracy",
+      "metric_unit": "percent",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "pear_go.efficiency.context_tokens_per_turn": {
+      "evaluation_description": "Average context tokens per turn during inference with ACD",
+      "metric_id": "pear_go.efficiency.context_tokens_per_turn",
+      "metric_name": "Context Tokens Per Turn (ACD)",
+      "metric_kind": "other",
+      "metric_unit": "tokens",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100000.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://czg1225.github.io/PEAR-Go-Project-Page"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 3
+}

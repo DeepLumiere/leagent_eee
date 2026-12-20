@@ -1,0 +1,84 @@
+{
+  "benchmark_id": "videofoundry-a-self-evolving-agentic-data-engine-for-scalable-video-collection-and-annotation",
+  "evaluation_name": "VideoFoundry",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "videofoundry_a_self_evolving_age_03ede0da",
+  "source_id": "videofoundry_a_self_evolving_age_03ede0da_leaderboard",
+  "source_metadata": {
+    "source_name": "VideoFoundry Leaderboard",
+    "source_type": "documentation",
+    "source_organization_name": "KAIST MLV Lab",
+    "source_organization_url": "https://mlv.kaist.ac.kr",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "third_party",
+    "additional_details": {
+      "benchmark_description": "VideoFoundry: A Self-Evolving Agentic Data Engine for Scalable Video Collection and Annotation.",
+      "source_url": "https://mlv.kaist.ac.kr/VideoFoundry/",
+      "task": "robotics"
+    }
+  },
+  "source_data": {
+    "dataset_name": "VideoFoundry",
+    "source_type": "url",
+    "url": [
+      "https://mlv.kaist.ac.kr/VideoFoundry/"
+    ],
+    "additional_details": {
+      "subset": "overall",
+      "task": "robotics"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Overall self-evolving agentic video collection and annotation score.",
+    "metric_id": "videofoundry.overall",
+    "metric_name": "VideoFoundry Overall",
+    "metric_kind": "accuracy",
+    "metric_unit": "percent",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 100.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "videofoundry.overall": {
+      "evaluation_description": "Overall self-evolving agentic video collection and annotation score.",
+      "metric_id": "videofoundry.overall",
+      "metric_name": "VideoFoundry Overall",
+      "metric_kind": "accuracy",
+      "metric_unit": "percent",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 100.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://mlv.kaist.ac.kr/VideoFoundry"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 5
+}

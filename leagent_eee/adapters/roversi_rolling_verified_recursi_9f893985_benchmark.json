@@ -1,0 +1,89 @@
+{
+  "benchmark_id": "roversi-rolling-verified-recursive-self-improvement-from-noisy-feedback-in-batched-data-streams-project-site",
+  "evaluation_name": "RoVeRSI: Industrial RCA (Noisy)",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "roversi_rolling_verified_recursi_9f893985",
+  "source_id": "roversi_rolling_verified_recursi_9f893985_leaderboard",
+  "source_metadata": {
+    "source_name": "RoVeRSI",
+    "source_type": "documentation",
+    "source_organization_name": "Microsoft",
+    "source_organization_url": "https://roversi-paper.github.io",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "first_party",
+    "additional_details": {
+      "benchmark_description": "RoVeRSI: Rolling-Verified Recursive Self-Improvement from Noisy Feedback in Batched Data Streams. Evaluates agent self-improvement across Industrial RCA and ServeLearnBench Banking L1 datasets.",
+      "source_url": "https://roversi-paper.github.io",
+      "task": "other"
+    }
+  },
+  "source_data": {
+    "dataset_name": "Industrial RCA",
+    "source_type": "url",
+    "url": [
+      "https://roversi-paper.github.io"
+    ],
+    "additional_details": {
+      "subset": "Noisy",
+      "benchmark_description": "RoVeRSI rolling-verified recursive self-improvement from noisy feedback in batched data streams.",
+      "task": "other"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Mean success score on Industrial RCA under Noisy feedback stream.",
+    "metric_id": "accuracy",
+    "metric_name": "Mean Score",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {
+      "normalization": "divided by 100 from percentage score"
+    }
+  },
+  "metrics": {
+    "accuracy": {
+      "evaluation_description": "Mean success score on ServeLearnBench Banking L1 under Clean feedback stream.",
+      "metric_id": "accuracy",
+      "metric_name": "Mean Score",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {
+        "normalization": "divided by 100 from percentage score"
+      }
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://roversi-paper.github.io"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 7
+}

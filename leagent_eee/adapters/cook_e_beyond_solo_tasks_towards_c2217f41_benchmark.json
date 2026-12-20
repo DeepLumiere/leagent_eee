@@ -1,0 +1,118 @@
+{
+  "benchmark_id": "cook-e-beyond-solo-tasks-towards-human-robot-collaboration-in-long-horizon-kitchen-tasks-project-site",
+  "evaluation_name": "COOK-E",
+  "aliases": [],
+  "static": null,
+  "adapter_key": "cook_e_beyond_solo_tasks_towards_c2217f41",
+  "source_id": "cook_e_beyond_solo_tasks_towards_c2217f41_leaderboard",
+  "source_metadata": {
+    "source_name": "COOK-E",
+    "source_type": "documentation",
+    "source_organization_name": "maum-ai",
+    "source_organization_url": "https://worv-ai.github.io",
+    "source_organization_logo_url": null,
+    "evaluator_relationship": "first_party",
+    "additional_details": {
+      "benchmark_description": "COOK-E: Beyond Solo Tasks, Towards Human-Robot Collaboration in Long-Horizon Kitchen Tasks.",
+      "source_url": "https://worv-ai.github.io/COOK-E",
+      "task": "robotics"
+    }
+  },
+  "source_data": {
+    "dataset_name": "COOK-E",
+    "source_type": "url",
+    "url": [
+      "https://worv-ai.github.io/COOK-E"
+    ],
+    "additional_details": {
+      "subset": "overall_success_rate",
+      "task": "robotics"
+    }
+  },
+  "metric_config": {
+    "evaluation_description": "Evaluation metric overall_success_rate for COOK-E long-horizon kitchen tasks.",
+    "metric_id": "cook_e.overall-success-rate",
+    "metric_name": "overall_success_rate",
+    "metric_kind": "accuracy",
+    "metric_unit": "proportion",
+    "metric_parameters": null,
+    "lower_is_better": false,
+    "score_type": "continuous",
+    "level_names": null,
+    "level_metadata": null,
+    "has_unknown_level": null,
+    "min_score": 0.0,
+    "max_score": 1.0,
+    "llm_scoring": null,
+    "additional_details": {}
+  },
+  "metrics": {
+    "cook_e.overall-success-rate": {
+      "evaluation_description": "Evaluation metric overall_success_rate for COOK-E long-horizon kitchen tasks.",
+      "metric_id": "cook_e.overall-success-rate",
+      "metric_name": "overall_success_rate",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "cook_e.collaboration-score": {
+      "evaluation_description": "Evaluation metric collaboration_score for COOK-E long-horizon kitchen tasks.",
+      "metric_id": "cook_e.collaboration-score",
+      "metric_name": "collaboration_score",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    },
+    "cook_e.long-horizon-efficiency": {
+      "evaluation_description": "Evaluation metric long_horizon_efficiency for COOK-E long-horizon kitchen tasks.",
+      "metric_id": "cook_e.long-horizon-efficiency",
+      "metric_name": "long_horizon_efficiency",
+      "metric_kind": "accuracy",
+      "metric_unit": "proportion",
+      "metric_parameters": null,
+      "lower_is_better": false,
+      "score_type": "continuous",
+      "level_names": null,
+      "level_metadata": null,
+      "has_unknown_level": null,
+      "min_score": 0.0,
+      "max_score": 1.0,
+      "llm_scoring": null,
+      "additional_details": {}
+    }
+  },
+  "eval_library": {
+    "name": "unknown",
+    "version": "unknown",
+    "additional_details": {}
+  },
+  "links": {
+    "leaderboard_url": "https://worv-ai.github.io/COOK-E"
+  },
+  "last_content_hash": "",
+  "pending_content_hash": "",
+  "last_source_version": "",
+  "pending_source_version": "",
+  "needs_sync": false,
+  "last_checked": "",
+  "last_synced": "",
+  "last_row_count": 3
+}
