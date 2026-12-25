@@ -61,6 +61,13 @@ def test_schema_access_is_dynamic_and_harness_matches():
     ctx = build_default_harness_context()
     assert ctx.schema_version == live_ver
 
+    from leagent_eee.models.harness import get_adapter_contract_summary
+
+    contract = get_adapter_contract_summary()
+    assert 'require_identity(value:' in contract
+    assert 'make_source_metadata(source_name:' in contract
+    assert 'SourceRecordFailure(source_ref:' in contract
+
 
 def test_hf_availability_is_evidence_based_not_blind_open_weights():
     # Card-only stub on HF (no weights) MUST NOT be open_weights

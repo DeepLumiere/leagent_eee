@@ -69,15 +69,45 @@ if __name__ == "__main__":
 
 
 def get_adapter_contract_summary() -> str:
-    """Return concise reference contract pointing to ``every_eval_ever.helpers`` and schema."""
+    """Return concise reference contract with live ``every_eval_ever.helpers`` signatures."""
+    import inspect
+    from every_eval_ever import helpers as eee_helpers
+
     version = get_schema_version()
+    helper_names = (
+        'require_identity',
+        'require_finite_number',
+        'get_developer',
+        'get_model_id',
+        'make_source_metadata',
+        'make_metric_config',
+        'make_model_info',
+        'make_evaluation_result',
+        'SourceRecordFailure',
+        'SourceConversionResult',
+        'EvaluationLogOutput',
+        'save_evaluation_logs',
+        'save_failure_report',
+        'default_failure_report_path',
+        'fetch_json',
+        'fetch_csv',
+    )
+    sigs: list[str] = []
+    for name in helper_names:
+        obj = getattr(eee_helpers, name, None)
+        if obj is not None:
+            try:
+                sigs.append(f'  - {name}{inspect.signature(obj)}')
+            except (TypeError, ValueError):
+                sigs.append(f'  - {name}')
+    sig_block = '\n'.join(sigs)
     return (
         f'Target schema: every_eval_ever/schemas/eval.schema.json (version={version})\n'
-        'Use `every_eval_ever.helpers` (SCHEMA_VERSION, fetch_json/fetch_csv, raw_capture, '
-        'get_developer, get_model_id, require_identity, require_finite_number, '
-        'make_evaluation_log/make_evaluation_result/make_metric_config/make_model_info/make_source_metadata, '
-        'save_evaluation_logs, SourceConversionResult, SourceRecordFailure, save_failure_report, '
-        'default_failure_report_path).\n'
+        'Use `every_eval_ever.eval_types` (`EvaluationLog`, `EvaluationResult`, `EvalLibrary`, `MetricConfig`, '
+        '`ModelInfo`, `ScoreDetails`, `SourceDataUrl`, `SourceMetadata`) OR exact helper signatures below '
+        '(NEVER guess undocumented kwargs!):\n'
+        f'{sig_block}\n'
+        'Also import `SCHEMA_VERSION` and `raw_capture` from `every_eval_ever.helpers`.\n'
         'Expose `parse_args(argv=None)` with optional `--output-dir` and `--emit-source-version` '
         '(must return upstream content hash/ETag/SHA, never static literal or URL-only hash).'
     )
