@@ -377,3 +377,82 @@ def test_runner_discovers_canonical_nested_adapter_layout(tmp_path: Path):
     assert 'mybench' in catalog.load_benchmarks()
     assert any(s.get('adapter_key') == 'mybench_12345678' for s in catalog.load_sources())
 
+
+def test_sync_sources_rejects_overlong_table_dump_without_nameerror(tmp_path: Path):
+    import sys
+    from leagent_eee.config import LeagentConfig
+    from leagent_eee.registry.catalog_store import CatalogStore
+    from leagent_eee.runner import sync_sources
+    from leagent_eee.state.hf_sync import StateStore
+
+    cfg = LeagentConfig(dry_run=True, local_cache_dir=tmp_path / 'cache')
+    store = StateStore(cfg)
+    store.init_repo_layout()
+    catalog = CatalogStore(store)
+
+    adapters_dir = tmp_path / 'adapters'
+    pkg = adapters_dir / 'remem_bad_1234'
+    pkg.mkdir(parents=True)
+    bad_eval = 'ReMemSplat - MethodStream128viewsPSNR↑SSIM↑' + ('OOM' * 200)
+    (pkg / 'adapter.py').write_text(
+        f"""\
+import argparse, json, uuid
+from pathlib import Path
+from every_eval_ever.helpers import SCHEMA_VERSION
+def parse_args(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("--output-dir")
+    p.add_argument("--emit-source-version", action="store_true")
+    return p.parse_args(argv)
+def main():
+    args = parse_args()
+    if args.emit_source_version:
+        print("v1")
+        return
+    out = Path(args.output_dir) / "b" / "org" / "m"
+    out.mkdir(parents=True, exist_ok=True)
+    rec = {{
+        "schema_version": SCHEMA_VERSION,
+        "evaluation_id": "b/org/m/1",
+        "retrieved_timestamp": "1700000000",
+        "source_metadata": {{"source_type": "documentation", "source_organization_name": "org", "evaluator_relationship": "third_party"}},
+        "eval_library": {{"name": "unknown", "version": "unknown"}},
+        "model_info": {{"id": "org/m", "name": "m", "developer": "org"}},
+        "evaluation_results": [{{
+            "evaluation_name": {bad_eval!r},
+            "source_data": {{"dataset_name": "b", "source_type": "other"}},
+            "metric_config": {{"lower_is_better": False, "score_type": "continuous", "min_score": 0.0, "max_score": 100.0}},
+            "score_details": {{"score": 25.0}}
+        }}]
+    }}
+    (out / f"{{uuid.uuid4()}}.json").write_text(json.dumps(rec), encoding="utf-8")
+if __name__ == "__main__":
+    main()
+""",
+        encoding='utf-8',
+    )
+    (pkg / 'benchmark.json').write_text(
+        json.dumps(
+            {
+                'benchmark_id': 'remem_bad',
+                'adapter_key': 'remem_bad_1234',
+                'source_id': 'remem_bad_1234_leaderboard',
+                'evaluation_name': 'ReMemSplat',
+                'needs_sync': True,
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    rep = sync_sources(
+        cfg,
+        store=store,
+        catalog=catalog,
+        local_adapters_dir=adapters_dir,
+        only_source='remem_bad_1234_leaderboard',
+        force=True,
+        publish=False,
+    )
+    assert rep.failed == 1 or any('invalid_benchmark_name' in e for e in rep.errors)
+
+

@@ -915,7 +915,8 @@ def sync_sources(
                     if isinstance(er, dict) and validate_benchmark_name(er.get('evaluation_name'))
                 ]
                 if bad_bnames:
-                    validation_errors.append(f'invalid_benchmark_name: {bad_bnames[0]}')
+                    failed_validation += 1
+                    item_errors.append(f'{sid}: invalid_benchmark_name: {bad_bnames[0]}')
                     continue
 
                 repo_path, path_err = stage_path_for_record(
@@ -923,12 +924,14 @@ def sync_sources(
                     default_collection=default_bench_name or akey,
                 )
                 if path_err:
-                    validation_errors.append(path_err)
+                    failed_validation += 1
+                    item_errors.append(f'{sid}[{repo_path}]: {path_err}')
                     continue
                 try:
                     staged_path = eff_datastore.stage_record(repo_path, rec)
                 except (ValueError, OSError) as exc:
-                    validation_errors.append(f'stage_error[{repo_path[:80]}]: {exc}')
+                    failed_validation += 1
+                    item_errors.append(f'{sid}[{repo_path[:80]}]: stage_error: {exc}')
                     continue
                 vrep = validate_aggregate(
                     staged_path,
@@ -969,12 +972,14 @@ def sync_sources(
                                     default_collection=default_bench_name or akey,
                                 )
                                 if pe_fixed:
-                                    validation_errors.append(pe_fixed)
+                                    failed_validation += 1
+                                    item_errors.append(f'{sid}[{rp_fixed}]: {pe_fixed}')
                                     continue
                                 try:
                                     sp_fixed = eff_datastore.stage_record(rp_fixed, rec_fixed)
                                 except (ValueError, OSError) as exc:
-                                    validation_errors.append(f'stage_error[{rp_fixed[:80]}]: {exc}')
+                                    failed_validation += 1
+                                    item_errors.append(f'{sid}[{rp_fixed[:80]}]: stage_error: {exc}')
                                     continue
                                 vr_fixed = validate_aggregate(
                                     sp_fixed,
