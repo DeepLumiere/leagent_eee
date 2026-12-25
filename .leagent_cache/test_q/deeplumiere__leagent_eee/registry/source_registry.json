@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "source_id": "epoch_ai_benchmarks",
+      "organization": "Epoch AI",
+      "url": "https://epoch.ai/data/notable-ai-models",
+      "source_kind": "org_index",
+      "status": "active",
+      "adapter_key": "epoch_ai",
+      "last_checked": "",
+      "last_content_hash": "",
+      "known_eval_urls": [],
+      "notes": "Epoch AI benchmark & model data"
+    },
+    {
+      "source_id": "stanford_crfm_helm",
+      "organization": "Stanford CRFM",
+      "url": "https://crfm.stanford.edu/helm/",
+      "source_kind": "org_index",
+      "status": "active",
+      "adapter_key": "helm",
+      "last_checked": "",
+      "last_content_hash": "",
+      "known_eval_urls": [],
+      "notes": "HELM leaderboards & scenarios"
+    },
+    {
+      "source_id": "allenai_evals",
+      "organization": "AllenAI",
+      "url": "https://huggingface.co/allenai",
+      "source_kind": "org_index",
+      "status": "active",
+      "adapter_key": null,
+      "last_checked": "",
+      "last_content_hash": "",
+      "known_eval_urls": [],
+      "notes": "AllenAI open benchmarks"
+    },
+    {
+      "source_id": "eleutherai_lm_eval",
+      "organization": "EleutherAI",
+      "url": "https://github.com/EleutherAI/lm-evaluation-harness",
+      "source_kind": "org_index",
+      "status": "active",
+      "adapter_key": null,
+      "last_checked": "",
+      "last_content_hash": "",
+      "known_eval_urls": [],
+      "notes": "EleutherAI evaluation harness & tasks"
+    },
+    {
+      "source_id": "livebench_leaderboard",
+      "organization": "LiveBench",
+      "url": "https://livebench.ai/",
+      "source_kind": "leaderboard",
+      "status": "active",
+      "adapter_key": "livebench",
+      "last_checked": "",
+      "last_content_hash": "",
+      "known_eval_urls": [],
+      "notes": "LiveBench monthly benchmark"
+    },
+    {
+      "source_id": "vals_ai_benchmarks",
+      "organization": "Vals AI",
+      "url": "https://www.vals.ai/benchmarks",
+      "source_kind": "org_index",
+      "status": "active",
+      "adapter_key": "vals_ai",
+      "last_checked": "",
+      "last_content_hash": "",
+      "known_eval_urls": [],
+      "notes": "Vals AI industry benchmarks"
+    }
+  ]
+}

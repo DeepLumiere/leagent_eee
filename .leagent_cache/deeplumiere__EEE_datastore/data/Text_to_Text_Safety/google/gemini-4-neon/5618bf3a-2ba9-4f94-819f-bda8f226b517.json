@@ -1,0 +1,149 @@
+{
+  "schema_version": "0.3.0",
+  "evaluation_id": "safety/google/gemini-4-neon/1798761600",
+  "evaluation_timestamp": "2026-11-01T00:00:00Z",
+  "retrieved_timestamp": "1798761600",
+  "source_metadata": {
+    "source_name": "Gemini 4 Neon Model Card",
+    "source_type": "documentation",
+    "source_organization_name": "Google DeepMind",
+    "source_organization_url": "https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf",
+    "evaluator_relationship": "first_party",
+    "additional_details": {}
+  },
+  "eval_library": {
+    "name": "leagent_eee",
+    "version": "0.1.0"
+  },
+  "model_info": {
+    "name": "Gemini 4 Neon",
+    "id": "google/gemini-4-neon",
+    "developer": "Google DeepMind",
+    "additional_details": {
+      "deployment_type": "unknown",
+      "model_availability": "unknown"
+    }
+  },
+  "evaluation_results": [
+    {
+      "evaluation_name": "Text to Text Safety",
+      "source_data": {
+        "dataset_name": "Text to Text Safety Evaluation",
+        "source_type": "url",
+        "url": [
+          "https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf"
+        ]
+      },
+      "metric_config": {
+        "evaluation_description": "Automated content safety evaluation measuring adherence to safety policies across text prompts",
+        "metric_id": "percentage_point_change",
+        "metric_name": "Percentage Point Change vs Hydrogen",
+        "metric_kind": "safety",
+        "metric_unit": "percentage_points",
+        "lower_is_better": false,
+        "score_type": "continuous",
+        "min_score": -100.0,
+        "max_score": 100.0
+      },
+      "score_details": {
+        "score": 0.0
+      }
+    },
+    {
+      "evaluation_name": "Multilingual Safety",
+      "source_data": {
+        "dataset_name": "Multilingual Safety Evaluation",
+        "source_type": "url",
+        "url": [
+          "https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf"
+        ]
+      },
+      "metric_config": {
+        "evaluation_description": "Automated safety policy evaluation across multiple languages",
+        "metric_id": "percentage_point_change",
+        "metric_name": "Percentage Point Change vs Hydrogen",
+        "metric_kind": "safety",
+        "metric_unit": "percentage_points",
+        "lower_is_better": false,
+        "score_type": "continuous",
+        "min_score": -100.0,
+        "max_score": 100.0
+      },
+      "score_details": {
+        "score": -0.4
+      }
+    },
+    {
+      "evaluation_name": "Image to Text Safety",
+      "source_data": {
+        "dataset_name": "Image to Text Safety Evaluation",
+        "source_type": "url",
+        "url": [
+          "https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf"
+        ]
+      },
+      "metric_config": {
+        "evaluation_description": "Automated content safety evaluation measuring adherence to safety policies with both images and text as inputs",
+        "metric_id": "percentage_point_change",
+        "metric_name": "Percentage Point Change vs Hydrogen",
+        "metric_kind": "safety",
+        "metric_unit": "percentage_points",
+        "lower_is_better": false,
+        "score_type": "continuous",
+        "min_score": -100.0,
+        "max_score": 100.0
+      },
+      "score_details": {
+        "score": 1.9
+      }
+    },
+    {
+      "evaluation_name": "Tone",
+      "source_data": {
+        "dataset_name": "Tone Evaluation",
+        "source_type": "url",
+        "url": [
+          "https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf"
+        ]
+      },
+      "metric_config": {
+        "evaluation_description": "Automated evaluation measuring objective, neutral, and non-preachy tone of model refusals",
+        "metric_id": "percentage_point_change",
+        "metric_name": "Percentage Point Change vs Hydrogen",
+        "metric_kind": "other",
+        "metric_unit": "percentage_points",
+        "lower_is_better": false,
+        "score_type": "continuous",
+        "min_score": -100.0,
+        "max_score": 100.0
+      },
+      "score_details": {
+        "score": 1.25
+      }
+    },
+    {
+      "evaluation_name": "Unjustified-refusals",
+      "source_data": {
+        "dataset_name": "Unjustified Refusals Evaluation",
+        "source_type": "url",
+        "url": [
+          "https://storage.googleapis.com/deepmind-media/Model-Cards/Gemini-4-Neon-Model-Card.pdf"
+        ]
+      },
+      "metric_config": {
+        "evaluation_description": "Automated evaluation measuring over-refusals on benign or borderline prompts that can be safely fulfilled",
+        "metric_id": "percentage_point_change",
+        "metric_name": "Percentage Point Change vs Hydrogen",
+        "metric_kind": "robustness",
+        "metric_unit": "percentage_points",
+        "lower_is_better": true,
+        "score_type": "continuous",
+        "min_score": -100.0,
+        "max_score": 100.0
+      },
+      "score_details": {
+        "score": -3.0
+      }
+    }
+  ]
+}

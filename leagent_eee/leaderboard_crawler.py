@@ -504,8 +504,9 @@ def discover_leaderboard_structure(
                     discovery.pagination_urls.append(full)
                     queue.append((full, depth + 1))
 
-        # Also follow promising multi-hop links (e.g. anchor text "Leaderboard"/"Results" or GitHub/HF)
-        if depth < max_depth and not discovery.html_tables and not discovery.data_urls:
+        # Always follow high-signal multi-hop eval links (APIs, GitHub, HF, leaderboards, results)
+        # even when a summary table or data URL already exists on the landing page.
+        if depth < max_depth:
             for lnk in new_related:
                 u = lnk['url']
                 u_host = urlparse(u).netloc.lower()

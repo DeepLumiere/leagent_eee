@@ -20,8 +20,10 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from every_eval_ever.helpers.eval_card_registry import Registry
-from every_eval_ever.schema import get_schema_version, schema_json
 from every_eval_ever.validator.validation_core import validate_aggregate
+from leagent_eee.adapter_verifier import verify_adapter_code, verify_adapter_outputs
+from leagent_eee.agent.tools.explore import github_inspect_repo, hf_inspect_repo
+from leagent_eee.agent.tools.search import find_companion_leaderboard, web_search
 from leagent_eee.config import LeagentConfig
 from leagent_eee.extract.eee_normalizer import canonicalize_with_entity_registry
 from leagent_eee.leaderboard_crawler import (
@@ -32,8 +34,10 @@ from leagent_eee.leaderboard_crawler import (
 from leagent_eee.models import get_backend
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
-from leagent_eee.models.harness import RECORD_TEMPLATE
+from leagent_eee.models.harness import get_adapter_contract_summary
 from leagent_eee.registry.overlay import RegistryOverlay
+from leagent_eee.runner import sanitized_subprocess_env
+from leagent_eee.schema_access import describe_schema_section, describe_schema_summary, get_schema_version
 from leagent_eee.state.hf_sync import DatastoreSync, StateStore
 
 _GSHEET_RE = re.compile(
@@ -42,7 +46,18 @@ _GSHEET_RE = re.compile(
 )
 
 _EXPLORATION_ACTIONS = frozenset(
-    {'inspect_table', 'fetch_url', 'inspect_json', 'search_html', 'get_html_snippet'}
+    {
+        'inspect_table',
+        'fetch_url',
+        'inspect_json',
+        'search_html',
+        'get_html_snippet',
+        'inspect_schema',
+        'search_web',
+        'find_leaderboard',
+        'hf_inspect_repo',
+        'github_inspect_repo',
+    }
 )
 
 
@@ -70,39 +85,6 @@ def _sanitize_json_floats(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_sanitize_json_floats(v) for v in obj]
     return obj
-
-
-def _coerce_eee_record_defaults(
-    raw_rec: dict[str, Any],
-    *,
-    schema_ver: str,
-    organization: str,
-    collection: str,
-) -> None:
-    """Fix common non-EEE defaults (source_type, org name, evaluation_id) before validation."""
-    if not isinstance(raw_rec, dict):
-        return
-    raw_rec.setdefault('schema_version', schema_ver)
-    sm = raw_rec.get('source_metadata')
-    if isinstance(sm, dict):
-        st = str(sm.get('source_type') or '').strip().lower()
-        if st not in {'documentation', 'evaluation_run'}:
-            sm['source_type'] = 'documentation'
-        if not sm.get('source_organization_name'):
-            sm['source_organization_name'] = str(
-                sm.get('organization') or organization or 'unspecified'
-            )
-        if not sm.get('evaluator_relationship'):
-            sm['evaluator_relationship'] = 'third_party'
-        if not sm.get('source_name'):
-            sm['source_name'] = collection or organization or 'leaderboard'
-    if not raw_rec.get('evaluation_id'):
-        mi = raw_rec.get('model_info')
-        model_id = str(mi.get('id') or mi.get('name') or '') if isinstance(mi, dict) else str(raw_rec.get('model_id') or raw_rec.get('model') or '')
-        bench_slug = re.sub(r'[^a-z0-9_]+', '_', (collection or 'eval').lower()).strip('_') or 'eval'
-        model_slug = re.sub(r'[^a-z0-9_]+', '_', model_id.lower()).strip('_') or 'model'
-        ts = str(raw_rec.get('retrieved_timestamp') or int(datetime.now(timezone.utc).timestamp()))
-        raw_rec['evaluation_id'] = f'{bench_slug}/{model_slug}/{ts}'
 
 
 def resolve_structured_source_url(url_or_path: str) -> str:
@@ -231,6 +213,33 @@ def _execute_exploration_action(
         except Exception as exc:
             return f'fetch_url error for {target_url}: {exc}'
 
+    try:
+        if act == 'inspect_schema':
+            section = str(action.get('section') or '').strip()
+            if not section:
+                return json.dumps(describe_schema_summary('eval.schema.json'), indent=2)
+            return json.dumps(describe_schema_section(section, name='eval.schema.json'), indent=2)
+
+        if act == 'search_web':
+            query = str(action.get('query') or '').strip()
+            hits = web_search(query, max_results=int(action.get('max_results', 6)))
+            return json.dumps([h.to_dict() for h in hits], indent=2, ensure_ascii=False)
+
+        if act == 'find_leaderboard':
+            name = str(action.get('name') or '').strip()
+            return json.dumps(find_companion_leaderboard(name, benchmark_hint=name), indent=2, ensure_ascii=False)
+
+        if act == 'hf_inspect_repo':
+            repo_id = str(action.get('repo_id') or '').strip()
+            repo_type = str(action.get('repo_type') or 'datasets').strip()
+            return json.dumps(hf_inspect_repo(repo_id, repo_type=repo_type), indent=2, ensure_ascii=False)
+
+        if act == 'github_inspect_repo':
+            owner_repo = str(action.get('owner_repo') or '').strip()
+            return json.dumps(github_inspect_repo(owner_repo), indent=2, ensure_ascii=False)
+    except Exception as exc:
+        return f'{act} error: {type(exc).__name__}: {exc}'
+
     return f'Unknown exploration action: {act!r}'
 
 
@@ -242,63 +251,43 @@ def _build_initial_prompt(
     schema_ver: str,
     preview: str,
 ) -> str:
-    full_eval_schema = json.dumps(schema_json('eval.schema.json'), separators=(',', ':'))
+    schema_summary = json.dumps(describe_schema_summary('eval.schema.json'), separators=(',', ':'))
+    contract_summary = get_adapter_contract_summary()
     return (
         'You are building a complete, production-ready Python 3.12+ EveryEvalEver (EEE) adapter script '
         'following the exact structure of `every_eval_ever/adapters/`.\n\n'
         f'SOURCE: {resolved_source}\n'
         f'COLLECTION / BENCHMARK_NAME: {collection}\n'
         f'ORGANIZATION: {organization}\n'
-        f'SCHEMA_VERSION: {schema_ver}\n\n'
-        'EXPLORATION PROTOCOL (USE THIS BEFORE WRITING CODE IF THE SOURCE HAS MULTIPLE TABLES, LINKS, OR JSON):\n'
-        'Instead of guessing from a truncated preview, you may first explore the full source by returning a single '
-        'JSON object with one of these actions:\n'
+        f'SCHEMA_VERSION: {schema_ver} (ALWAYS import `SCHEMA_VERSION` from `every_eval_ever.helpers`, never hardcode!)\n\n'
+        'EXPLORATION PROTOCOL (USE THIS BEFORE WRITING CODE IF THE SOURCE HAS MULTIPLE TABLES, LINKS, REPOS, OR JSON):\n'
+        'Return a single JSON object with one of these actions:\n'
         '- {"action": "inspect_table", "table_index": 3, "start_row": 0, "limit": 50}  (optionally "url": "..." for a fetched sub-page)\n'
         '- {"action": "fetch_url", "url": "https://..."}  (fetch a discovered API/JSON/CSV URL, pagination page, or related benchmark page)\n'
         '- {"action": "inspect_json", "index": 0, "offset": 0, "limit": 4000}\n'
         '- {"action": "search_html", "pattern": "...", "url": "..."}\n'
         '- {"action": "get_html_snippet", "url": "...", "offset": 0, "limit": 4000}\n'
-        'When you have explored all relevant tables/endpoints and are ready, return either:\n'
+        '- {"action": "inspect_schema", "section": "evaluation_results.metric_config"}  (queries every_eval_ever/schemas/eval.schema.json live)\n'
+        '- {"action": "hf_inspect_repo", "repo_id": "owner/repo", "repo_type": "datasets"}\n'
+        '- {"action": "github_inspect_repo", "owner_repo": "owner/repo"}\n'
+        '- {"action": "search_web", "query": "... leaderboard"}\n'
+        '- {"action": "find_leaderboard", "name": "<benchmark name>"}\n'
+        'When ready, return either:\n'
         '- {"action": "write_adapter", "code": "<full python script>"}\n'
-        '- {"action": "reject_source", "reason": "<category>: <1-sentence explanation>"}  (if SOURCE is NOT a real AI model evaluation)\n'
+        '- {"action": "reject_source", "reason": "<category>: <1-sentence explanation>"}\n'
         'OR raw Python code directly (no markdown fences).\n\n'
         'EVALUATION RELEVANCE GATE (REJECT NON-EVALS IMMEDIATELY — DO NOT FORCE-FIT):\n'
-        'Before writing any adapter code, verify that SOURCE actually reports quantitative evaluation scores/metrics '
-        'of AI models or agents on named benchmarks/tasks (a leaderboard, benchmark results table, or model evaluation log). '
-        'Note: a genuine model release page/card that includes real benchmark score tables IS valid; however, if SOURCE is just '
-        'releasing/pitching a product, tool, SDK, framework, or dataset without real model evaluation results, DO NOT invent '
-        'synthetic metrics or force-map unrelated properties into EvaluationResults — return '
-        '{"action": "reject_source", "reason": "<category>: <1-sentence explanation>"} immediately:\n'
-        '- product_pitch: product, tool, SDK, agent platform, or commercial launch/landing page (including vague promotional claims) without a real benchmark evaluation table.\n'
-        '- raw_dataset_no_scores: a training/QA/3D-asset/media/corpus dataset (e.g. raw prompts, images, recordings, assets) with NO evaluated model scores.\n'
-        '- not_an_eval: docs, tutorial, blog post, crawler/domain stats, or repository README without model evaluation results.\n'
-        '- unusable_source: login-gated, empty JS shell, or broken page with no extractable evaluation table/API.\n\n'
-        'STRICT `every_eval_ever/adapters/` CONTRACT (NO STATIC BLOAT):\n'
-        '1. Expose `parse_args(argv: list[str] | None = None)` supporting `--output-dir` (required unless '
-        '`--emit-source-version` is set) and `--emit-source-version`.\n'
-        '   - `--emit-source-version` MUST compute and print an upstream source state token (e.g. commit SHA, ETag/Last-Modified, '
-        'or `hashlib.sha256(raw_bytes).hexdigest()[:16]` of the fetched source) and exit 0. NEVER print a static hardcoded version string.\n'
-        '2. Use `every_eval_ever.helpers` and `every_eval_ever.eval_types` instead of hand-rolling raw dicts or duplicate boilerplate:\n'
-        '   - Fetching & raw capture: use `fetch_json` / `fetch_csv` from `every_eval_ever.helpers`, or call `raw_capture.record(...)` '
-        'for custom HTTP/HTML fetches (pass a standard browser `User-Agent` header).\n'
-        '   - Identity & validation helpers: use `get_developer`, `get_model_id`, `require_identity`, `require_finite_number`, `SCHEMA_VERSION` '
-        'from `every_eval_ever.helpers` instead of duplicating large static model/developer lookup tables.\n'
-        '   - Typed models: build `EvaluationLog`, `EvaluationResult`, `MetricConfig`, `ModelInfo`, `ScoreDetails`, `SourceDataUrl`, '
-        '`SourceMetadata`, `Uncertainty`, `ConfidenceInterval` from `every_eval_ever.eval_types` (or `make_evaluation_log`, '
-        '`make_evaluation_result`, `make_metric_config`, `make_model_info`, `make_source_metadata` from `every_eval_ever.helpers`).\n'
-        '   - Output & error accounting: write logs with `save_evaluation_logs(...)` (using `EvaluationLogOutput` or '
-        '`<output-dir>/<benchmark_slug>/<developer_slug>/<model_slug>/<uuid4>.json`), track dropped/invalid rows with '
-        '`SourceConversionResult` + `SourceRecordFailure` + `save_failure_report(..., default_failure_report_path(...))`, '
-        'and exit non-zero (`sys.exit(1)`) if 0 records are produced or rows fail.\n'
-        '3. NEVER invent static fallback rows, sample/dummy records, or synthetic default scores when a table or endpoint fails to parse; '
-        'fail loudly with a clear error instead.\n'
-        '4. Actually fetch/read ALL rows, ALL relevant result tables, and ALL pages/endpoints from SOURCE. '
-        'Merge all metrics for each model into its `evaluation_results` list, including CI/uncertainty, effort/reasoning '
-        '`generation_config.additional_details`, and `source_metadata.additional_details` (all `additional_details` and '
-        '`score_details.details` values must be strings). Use exact enums from `eval.schema.json`.\n'
-        '5. Use ONLY Python stdlib (`html.parser`, `json`, `csv`, `re`, `urllib`) + `httpx`/`requests`/`bs4` (`BeautifulSoup`)/`every_eval_ever`. '
-        'Do NOT import `pandas`, `playwright`, or `selenium`.\n\n'
-        f'FULL EEE AGGREGATE JSON SCHEMA (eval.schema.json):\n{full_eval_schema}\n\n'
+        'Verify SOURCE reports quantitative evaluation scores of >= 2 distinct AI models/systems on named benchmarks/tasks. '
+        'If SOURCE is a product pitch, raw dataset/assets/recordings without model scores, docs, or single-model log, return '
+        '{"action": "reject_source", "reason": "<product_pitch|raw_dataset_no_scores|not_an_eval|unusable_source>: <reason>"}.\n\n'
+        f'{contract_summary}\n\n'
+        'STRICT VERIFIER RULES (YOUR CODE WILL BE REJECTED BY AST + SEMANTIC VERIFIER IF VIOLATED):\n'
+        '1. Import `SCHEMA_VERSION` from `every_eval_ever.helpers` — NO hardcoded `"0.3.0"` literals.\n'
+        '2. `--emit-source-version` MUST fetch upstream state (ETag/Last-Modified/commit SHA/body hash) — NEVER a static string or URL hash.\n'
+        '3. NO `except: pass`, NO dummy/fallback/representative rows, NO hardcoded fake timestamps, NO `pandas`/`playwright`/`selenium`.\n'
+        '4. Output records via `save_evaluation_logs(...)`, track row failures with `save_failure_report(...)`, exit non-zero on 0 records.\n'
+        '5. Use `inspect_schema` to check exact enum values/fields in `every_eval_ever/schemas/eval.schema.json`.\n\n'
+        f'EEE SCHEMA SUMMARY (eval.schema.json):\n{schema_summary}\n\n'
         f'DISCOVERED SOURCE STRUCTURE & DATA PREVIEW:\n{preview}'
     )
 
@@ -307,32 +296,9 @@ _BANNED_ADAPTER_MODULES = frozenset({'pandas', 'playwright', 'selenium'})
 
 
 def _check_adapter_code_contract(code: str) -> str:
-    """Return an error string if generated adapter violates static/dependency rules, else ''."""
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as exc:
-        return f'syntax_error: {exc}'
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                top = alias.name.split('.', 1)[0]
-                if top in _BANNED_ADAPTER_MODULES:
-                    return f'banned_dependency: do not import {top!r}'
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            top = node.module.split('.', 1)[0]
-            if top in _BANNED_ADAPTER_MODULES:
-                return f'banned_dependency: do not import {top!r}'
-
-    has_parse_args = any(
-        isinstance(node, ast.FunctionDef) and node.name == 'parse_args'
-        for node in tree.body
-    )
-    if not has_parse_args:
-        return 'contract_error: missing top-level parse_args(argv=None)'
-    if '--output-dir' not in code or '--emit-source-version' not in code:
-        return 'contract_error: parse_args must support --output-dir and --emit-source-version'
-    return ''
+    """Return an error string if generated adapter violates AST/helper/security rules, else ''."""
+    rep = verify_adapter_code(code, strict_helpers=True)
+    return '; '.join(rep.errors) if not rep.passed else ''
 
 
 def build_adapter_from_structured_source(
@@ -388,12 +354,7 @@ def build_adapter_from_structured_source(
     result = AdapterBuildResult(success=False, adapter_key=adapter_key)
     datastore = DatastoreSync(cfg)
 
-    repo_root = str(Path(__file__).resolve().parent.parent)
-    sub_env = dict(os.environ)
-    existing_pp = sub_env.get('PYTHONPATH', '')
-    sub_env['PYTHONPATH'] = (
-        f'{repo_root}{os.pathsep}{existing_pp}' if existing_pp else repo_root
-    )
+    sub_env = sanitized_subprocess_env()
 
     fetched_pages: dict[str, LeaderboardDiscovery] = {resolved_source: discovery}
     exploration_history: list[str] = []
@@ -413,7 +374,11 @@ def build_adapter_from_structured_source(
                 'Return ONLY the corrected raw Python code (no markdown fences).'
             )
         elif exploration_history:
-            history_block = '\n\n'.join(exploration_history[-6:])
+            condensed = [
+                h if i >= len(exploration_history) - 4 else (h[:800] + ' ... [summarized]' if len(h) > 800 else h)
+                for i, h in enumerate(exploration_history)
+            ]
+            history_block = '\n\n'.join(condensed)
             remaining = max(0, max_explore_steps - exploration_steps)
             cur_prompt = (
                 f'{base_prompt}\n\n'
@@ -510,9 +475,20 @@ def build_adapter_from_structured_source(
                 result.errors = [last_error]
                 continue
 
-            json_files = sorted(out_dir.rglob('*.json'))
+            # Exclude failure report artifacts written by every_eval_ever.helpers.save_failure_report
+            json_files = sorted(
+                jf
+                for jf in out_dir.rglob('*.json')
+                if not jf.name.lower().endswith(('failure_report.json', '_failures.json', 'failures.json'))
+            )
             if not json_files:
                 last_error = 'adapter_produced_zero_files'
+                result.errors = [last_error]
+                continue
+
+            sem_rep = verify_adapter_outputs(json_files, min_distinct_models=2)
+            if not sem_rep.passed:
+                last_error = 'semantic_verification_failed: ' + '; '.join(sem_rep.errors[:4])
                 result.errors = [last_error]
                 continue
 
@@ -527,13 +503,8 @@ def build_adapter_from_structured_source(
                 try:
                     raw_rec = json.loads(jf.read_text(encoding='utf-8'))
                     raw_rec = _sanitize_json_floats(raw_rec)
+                    # Validate adapter output strictly without silently patching missing required fields.
                     if isinstance(raw_rec, dict):
-                        _coerce_eee_record_defaults(
-                            raw_rec,
-                            schema_ver=schema_ver,
-                            organization=organization,
-                            collection=collection,
-                        )
                         canonicalize_with_entity_registry(raw_rec, registry=entity_registry)
                     staged_path = datastore.stage_record(repo_rel, raw_rec)
                     staged.append((repo_rel, staged_path))
@@ -581,10 +552,11 @@ def build_adapter_from_structured_source(
             result.errors = [last_error]
         return result
 
-    # Save verified adapter locally and/or to StateStore
+    # Save verified adapter in canonical adapters/<adapter_key>/adapter.py layout
     if local_adapter_dir is not None:
-        local_adapter_dir.mkdir(parents=True, exist_ok=True)
-        saved_local = local_adapter_dir / f'{adapter_key}_adapter.py'
+        pkg_dir = local_adapter_dir / adapter_key
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        saved_local = pkg_dir / 'adapter.py'
         saved_local.write_text(code + '\n', encoding='utf-8')
         result.saved_adapter_path = saved_local
 

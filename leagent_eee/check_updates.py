@@ -116,9 +116,6 @@ def check_updates(
     eff_datastore = datastore or DatastoreSync(cfg)
 
     sources = copy.deepcopy(eff_catalog.load_sources())
-    for s in sources:
-        if isinstance(s, dict) and s.get('url') == 'https://allenai.org/benchmarks':
-            s['url'] = 'https://huggingface.co/allenai'
     benchmarks = eff_catalog.load_benchmarks()
     report = CheckUpdatesReport()
     now_iso = _now_iso()

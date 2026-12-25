@@ -1,0 +1,49 @@
+version: 1
+domains:
+  arxiv:
+    enabled: true
+    categories:
+      - cs.CL
+      - cs.LG
+      - cs.AI
+      - cs.CV
+      - cs.RO
+    max_results_per_run: 25
+  huggingface_hub:
+    enabled: true
+    tags:
+      - benchmark
+      - evaluation
+      - leaderboard
+    max_results_per_run: 25
+  github:
+    enabled: true
+    topics:
+      - llm-evaluation
+      - benchmark
+      - multimodal-benchmark
+    max_results_per_run: 20
+  curated_labs:
+    enabled: true
+    allowlist:
+      - openai.com
+      - anthropic.com
+      - deepmind.google
+      - ai.meta.com
+      - huggingface.co
+      - arxiv.org
+      - github.com
+      - crfm.stanford.edu
+      - allenai.org
+      - eleuther.ai
+blocklist_domains:
+  - pinterest.com
+  - quora.com
+  - medium.com
+  - reddit.com
+blocklist_keywords:
+  - crypto
+  - gambling
+  - coupon
+  - horoscope
+relevance_threshold: 0.70

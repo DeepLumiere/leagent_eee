@@ -74,7 +74,12 @@ class HFInferenceBackend(ModelBackend):
         self.bill_to = (bill_to if bill_to is not None else cfg.hf_bill_to) or DEFAULT_HF_BILL_TO
         self._client = client
 
-    def _post_router(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _post_router(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        response_format: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         import httpx  # noqa: PLC0415
 
         headers: dict[str, str] = {'Content-Type': 'application/json'}
@@ -82,11 +87,13 @@ class HFInferenceBackend(ModelBackend):
             headers['Authorization'] = f'Bearer {self.api_key}'
         if self.bill_to:
             headers['X-HF-Bill-To'] = self.bill_to
-        payload = {
+        payload: dict[str, Any] = {
             'model': self.model_id,
             'messages': messages,
             'stream': False,
         }
+        if response_format is not None:
+            payload['response_format'] = response_format
         with httpx.Client(timeout=120.0) as http_client:
             resp = http_client.post(
                 'https://router.huggingface.co/v1/chat/completions',
@@ -101,15 +108,21 @@ class HFInferenceBackend(ModelBackend):
         messages: list[dict[str, Any]],
         *,
         parse_json: bool = False,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelResponse:
         t0 = time.perf_counter()
         if self._client is not None:
-            completion = self._client.chat.completions.create(
-                model=self.model_id,
-                messages=messages,
-            )
+            kwargs: dict[str, Any] = {'model': self.model_id, 'messages': messages}
+            if response_format is not None:
+                kwargs['response_format'] = response_format
+            try:
+                completion = self._client.chat.completions.create(**kwargs)
+            except TypeError:
+                # Backward compat with injected mock clients that don't accept response_format.
+                kwargs.pop('response_format', None)
+                completion = self._client.chat.completions.create(**kwargs)
         else:
-            completion = self._post_router(messages)
+            completion = self._post_router(messages, response_format=response_format)
         latency = time.perf_counter() - t0
         text = _extract_message_text(completion)
         parsed = _try_parse_json(text) if parse_json else None
@@ -133,7 +146,14 @@ class HFInferenceBackend(ModelBackend):
         if system:
             messages.append({'role': 'system', 'content': system})
         messages.append({'role': 'user', 'content': prompt})
-        return self._complete(messages, parse_json=json_schema is not None)
+        response_format: dict[str, Any] | None = None
+        if json_schema is not None:
+            response_format = {'type': 'json_object'}
+        return self._complete(
+            messages,
+            parse_json=json_schema is not None,
+            response_format=response_format,
+        )
 
     def extract_to_schema(
         self,

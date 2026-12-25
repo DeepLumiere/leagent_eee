@@ -28,7 +28,6 @@ from leagent_eee.extract.eee_normalizer import (
 from leagent_eee.models import get_backend
 from leagent_eee.models.base import ModelBackend
 from leagent_eee.models.gemini import GeminiBackend
-from leagent_eee.models.harness import RECORD_TEMPLATE
 from leagent_eee.registry.overlay import RegistryOverlay
 from leagent_eee.state.hf_sync import DatastoreSync, StateStore
 

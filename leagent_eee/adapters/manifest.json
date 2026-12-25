@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "adapters": {
+    "realmpathology_benchmark_cea65bb1": {
+      "adapter_key": "realmpathology_benchmark_cea65bb1",
+      "source_url": "https://www.micro1.ai/benchmark/realm-pathology",
+      "resolved_source": "https://www.micro1.ai/benchmark/realm-pathology",
+      "collection": "RealmPathology Benchmark",
+      "organization": "Micro1",
+      "script_path": "adapters/realmpathology_benchmark_cea65bb1/adapter.py",
+      "updated_at": "2026-12-03T07:13:40.281006+00:00"
+    }
+  }
+}

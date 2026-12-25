@@ -16,6 +16,15 @@ from leagent_eee.models.harness import (
 )
 
 
+def _is_gemini_compatible_schema(schema: dict[str, Any]) -> bool:
+    """Return True if ``schema`` avoids JSON Schema Draft-07 keywords Gemini rejects."""
+    if not isinstance(schema, dict) or not schema:
+        return False
+    # Full eval.schema.json uses $defs/oneOf/additionalProperties/$schema which google-genai rejects directly.
+    serialized = json.dumps(schema)
+    return not any(tok in serialized for tok in ('"$defs"', '"$ref"', '"oneOf"', '"$schema"'))
+
+
 def _try_parse_json(text: str) -> dict[str, Any] | list[Any] | None:
     stripped = text.strip()
     if not stripped:
@@ -87,6 +96,8 @@ class GeminiBackend(ModelBackend):
             config_kwargs['system_instruction'] = system
         if json_schema is not None:
             config_kwargs['response_mime_type'] = 'application/json'
+            if _is_gemini_compatible_schema(json_schema):
+                config_kwargs['response_schema'] = json_schema
 
         if config_kwargs:
             from google.genai import types
@@ -133,6 +144,8 @@ class GeminiBackend(ModelBackend):
             config_kwargs['system_instruction'] = system
         if json_schema is not None:
             config_kwargs['response_mime_type'] = 'application/json'
+            if _is_gemini_compatible_schema(json_schema):
+                config_kwargs['response_schema'] = json_schema
 
         gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
         resp = client.models.generate_content(

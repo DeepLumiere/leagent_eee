@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from every_eval_ever.schema import get_schema_version
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.adapter_builder import build_adapter_from_structured_source
+from leagent_eee.agent.triage import triage_source
 from leagent_eee.config import LeagentConfig
 from leagent_eee.discover.core import (
     DEFAULT_DISCOVERED_STATE,
@@ -76,6 +77,34 @@ def _stringify_details(obj: Any) -> dict[str, str]:
 def _extract_arxiv_id(source: str) -> str | None:
     m = _ARXIV_ID_RE.search(source or '')
     return m.group(1) if m else None
+
+
+def _is_transient_failure(err: str) -> bool:
+    """Return True for rate-limit, quota, billing, timeout, or 5xx errors that should be retried."""
+    lower = (err or '').lower()
+    return any(
+        tok in lower
+        for tok in (
+            '429',
+            'too many requests',
+            '402',
+            'resource_exhausted',
+            'payment required',
+            'timeout',
+            'timed out',
+            'connection reset',
+            '502 ',
+            '503 ',
+            '504 ',
+            'service unavailable',
+            'bad gateway',
+        )
+    )
+
+
+def _is_quota_exhausted(err: str) -> bool:
+    lower = (err or '').lower()
+    return any(tok in lower for tok in ('402', 'resource_exhausted', 'payment required'))
 
 
 def _ensure_not_every_eval_ever(path: Path) -> None:
@@ -520,12 +549,6 @@ def onboard_paper(
             valid_files.append((repo_path, staged_path))
             hydrated_records.append(h_res.record)
 
-    for bid, cnt in bench_row_counts.items():
-        if bid in bench_cards:
-            bench_cards[bid]['last_row_count'] = cnt
-            eff_catalog.upsert_benchmark(bench_cards[bid], commit=False)
-    eff_catalog.save_all()
-
     distinct_models = {
         str((r.get('model_info') or {}).get('id') or '')
         for r in hydrated_records
@@ -556,6 +579,15 @@ def onboard_paper(
             spath.unlink(missing_ok=True)
         valid_files = []
         hydrated_records = []
+        # Properly discard all uncommitted in-memory benchmark/model mutations.
+        eff_catalog.reload()
+    else:
+        # Only persist benchmark cards AFTER quality gates pass (never pollute catalog with dead papers).
+        for bid, cnt in bench_row_counts.items():
+            if bid in bench_cards:
+                bench_cards[bid]['last_row_count'] = cnt
+                eff_catalog.upsert_benchmark(bench_cards[bid], commit=False)
+        eff_catalog.save_all()
 
     published_count = 0
     if publish and not cfg.dry_run and valid_files:
@@ -570,7 +602,7 @@ def onboard_paper(
         except Exception as exc:
             errors.append(f'hf_publish_error: {exc}')
 
-    processed_any = bool(valid_files or quarantined_count > 0)
+    processed_any = (not quality_gate_failed) and bool(valid_files or quarantined_count > 0)
     if processed_any:
         _mark_reviewed(
             eff_store,
@@ -697,8 +729,9 @@ def onboard_leaderboard(
         task=eff_task,
     )
 
-    eff_adapter_dir.mkdir(parents=True, exist_ok=True)
-    benchmark_card_path = eff_adapter_dir / f'{adapter_key}_benchmark.json'
+    pkg_dir = eff_adapter_dir / adapter_key
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    benchmark_card_path = pkg_dir / 'benchmark.json'
     benchmark_card_path.write_text(
         json.dumps(bench_card, indent=2, ensure_ascii=False, allow_nan=False) + '\n',
         encoding='utf-8',
@@ -757,7 +790,7 @@ def onboard_leaderboard(
         candidate_id=candidate_id,
         url=source.strip(),
         title=eval_name,
-        decision='accepted',
+        decision='pending_review' if pr_gate else 'accepted',
         reason=(
             'onboarded leaderboard adapter pending PR review'
             if pr_gate
@@ -1105,6 +1138,7 @@ def onboard_discovered_queue(
     publish: bool = True,
     pr_gate: bool = True,
     auto_register_models: bool = False,
+    enable_triage: bool = False,
     store: StateStore | None = None,
     catalog: CatalogStore | None = None,
     datastore: DatastoreSync | None = None,
@@ -1149,8 +1183,13 @@ def onboard_discovered_queue(
         else {}
     )
     reviewed_urls: set[str] = set()
-    for rev in reviewed_map.values():
+    permanently_reviewed_ids: set[str] = set()
+    for r_key, rev in reviewed_map.items():
         if isinstance(rev, dict):
+            # Keep `retry_pending` items eligible for future retry runs.
+            if str(rev.get('decision') or '').strip().lower() == 'retry_pending':
+                continue
+            permanently_reviewed_ids.add(str(r_key))
             cu = str(rev.get('canonical_url') or rev.get('url') or '').strip()
             if cu:
                 reviewed_urls.add(canonicalize_url(cu) if '://' in cu else cu)
@@ -1173,7 +1212,7 @@ def onboard_discovered_queue(
             continue
         if cid and cid in seen_eligible_ids:
             continue
-        if (cid and cid in reviewed_map) or (canon_url and canon_url in reviewed_urls):
+        if (cid and cid in permanently_reviewed_ids) or (canon_url and canon_url in reviewed_urls):
             continue
         skip_reason = _unsuitable_queued_reason(item, known_source_urls=known_source_urls)
         if skip_reason:
@@ -1323,11 +1362,49 @@ def onboard_discovered_queue(
             is_paper = False
         item_kind = 'paper' if is_paper else 'leaderboard'
         report.processed += 1
+        mark_done = True
 
         with eff_store.batch(
             f'Onboard {item_kind} candidate {cid or title or url}'
         ):
             try:
+                if enable_triage and backend is not None:
+                    triage_dec = triage_source(
+                        url,
+                        title=title,
+                        description=str(item.get('description') or ''),
+                        backend=backend,
+                    )
+                    if not triage_dec.accepted:
+                        report.failed += 1
+                        report.errors.append(f'{cid or url}: triage_rejected:{triage_dec.category}: {triage_dec.reason}')
+                        _mark_reviewed(
+                            eff_store,
+                            candidate_id=cid or None,
+                            url=url,
+                            title=title,
+                            decision='rejected',
+                            reason=f'triage_rejected:{triage_dec.category}: {triage_dec.reason[:140]}',
+                        )
+                        report.items.append(
+                            BatchOnboardItem(
+                                candidate_id=cid,
+                                kind=item_kind,
+                                url=url,
+                                title=title,
+                                success=False,
+                                error=triage_dec.reason,
+                            )
+                        )
+                        processed_ids.add(cid) if cid else None
+                        _flush_discovered_checkpoint()
+                        continue
+                    if triage_dec.verdict in {'live_leaderboard', 'live_dataset_evals'} and triage_dec.discovered_primary_url:
+                        url = triage_dec.discovered_primary_url
+                        is_paper = False
+                        item_kind = 'leaderboard'
+                    if triage_dec.benchmark_name:
+                        title = triage_dec.benchmark_name
                 if is_paper:
                     res_p = _run_with_timeout(
                         lambda: onboard_paper(
@@ -1366,12 +1443,15 @@ def onboard_discovered_queue(
                         err = '; '.join(res_p.errors) or 'paper_onboarding_failed'
                         report.failed += 1
                         report.errors.append(f'{cid or url}: {err}')
+                        transient = _is_transient_failure(err)
+                        if transient:
+                            mark_done = False
                         _mark_reviewed(
                             eff_store,
                             candidate_id=cid or None,
                             url=url,
                             title=title,
-                            decision='rejected',
+                            decision='retry_pending' if transient else 'rejected',
                             reason=f'auto_onboard_failed: {err[:160]}',
                         )
                         report.items.append(
@@ -1384,6 +1464,9 @@ def onboard_discovered_queue(
                                 error=err,
                             )
                         )
+                        if _is_quota_exhausted(err):
+                            report.stopped_early = True
+                            break
                 else:
                     sname = title or _slugify(urlparse(url).netloc or 'leaderboard')
                     res_l = _run_with_timeout(
@@ -1421,12 +1504,15 @@ def onboard_discovered_queue(
                         err = '; '.join(res_l.errors) or 'leaderboard_onboarding_failed'
                         report.failed += 1
                         report.errors.append(f'{cid or url}: {err}')
+                        transient = _is_transient_failure(err)
+                        if transient:
+                            mark_done = False
                         _mark_reviewed(
                             eff_store,
                             candidate_id=cid or None,
                             url=url,
                             title=title,
-                            decision='rejected',
+                            decision='retry_pending' if transient else 'rejected',
                             reason=f'auto_onboard_failed: {err[:160]}',
                         )
                         report.items.append(
@@ -1439,16 +1525,22 @@ def onboard_discovered_queue(
                                 error=err,
                             )
                         )
+                        if _is_quota_exhausted(err):
+                            report.stopped_early = True
+                            break
             except Exception as exc:
                 err = str(exc)
                 report.failed += 1
                 report.errors.append(f'{cid or url}: {err}')
+                transient = _is_transient_failure(err)
+                if transient:
+                    mark_done = False
                 _mark_reviewed(
                     eff_store,
                     candidate_id=cid or None,
                     url=url,
                     title=title,
-                    decision='rejected',
+                    decision='retry_pending' if transient else 'rejected',
                     reason=f'auto_onboard_exception: {err[:160]}',
                 )
                 report.items.append(
@@ -1461,13 +1553,17 @@ def onboard_discovered_queue(
                         error=err,
                     )
                 )
+                if _is_quota_exhausted(err):
+                    report.stopped_early = True
+                    break
 
-            if cid:
-                processed_ids.add(cid)
-            for u_done in (orig_url, url):
-                canon_u = canonicalize_url(u_done) if '://' in u_done else u_done
-                if canon_u:
-                    processed_urls.add(canon_u)
-            _flush_discovered_checkpoint()
+            if mark_done:
+                if cid:
+                    processed_ids.add(cid)
+                for u_done in (orig_url, url):
+                    canon_u = canonicalize_url(u_done) if '://' in u_done else u_done
+                    if canon_u:
+                        processed_urls.add(canon_u)
+                _flush_discovered_checkpoint()
 
     return report

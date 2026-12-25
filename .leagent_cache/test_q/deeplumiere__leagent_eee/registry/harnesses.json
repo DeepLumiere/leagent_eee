@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "updated_at": "",
+  "harnesses": {
+    "leagent_eee": {
+      "name": "leagent_eee",
+      "version": "0.1.0",
+      "kind": "agent",
+      "aliases": [
+        "leagent-eee"
+      ],
+      "eval_library": {
+        "name": "leagent_eee",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

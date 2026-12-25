@@ -6,90 +6,45 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from every_eval_ever.schema import get_schema_version, schema_json
+from leagent_eee.schema_access import (
+    build_record_skeleton,
+    describe_schema_summary,
+    get_schema_version,
+    schema_json,
+)
 
-RECORD_TEMPLATE: dict[str, Any] = {
-    'schema_version': '0.3.0',
-    'evaluation_id': '<benchmark>/<developer/model>/<unix_epoch>',
-    'evaluation_timestamp': '<YYYY-MM-DDTHH:MM:SSZ>',
-    'retrieved_timestamp': '<unix_epoch_seconds_str>',
-    'source_metadata': {
-        'source_name': '<source_name>',
-        'source_type': 'documentation',
-        'source_organization_name': '<organization>',
-        'source_organization_url': '<url>',
-        'evaluator_relationship': 'third_party',
-        'additional_details': {
-            'benchmark_description': '<concise_summary_of_benchmark_and_methodology>',
-            'source_url': '<source_url>',
-        },
-    },
-    'eval_library': {'name': 'unknown', 'version': 'unknown'},
-    'model_info': {
-        'name': '<model_name>',
-        'id': '<developer/model>',
-        'developer': '<developer>',
-        'additional_details': {
-            'deployment_type': '<self_deployed|externally_managed|unknown>',
-            'model_availability': '<open_weights|closed_weights|unknown>',
-        },
-    },
-    'evaluation_results': [
-        {
-            'evaluation_result_id': '<metric_id>',
-            'evaluation_name': '<benchmark_name>',
-            'source_data': {
-                'dataset_name': '<benchmark_name>',
-                'source_type': 'url',
-                'url': ['<source_url>'],
-                'additional_details': {'subset': '<optional_subset_or_table_name>'},
-            },
-            'metric_config': {
-                'evaluation_description': '<detailed_description_of_what_this_metric_measures>',
-                'metric_id': '<canonical_metric_id>',
-                'metric_name': '<metric_display_name>',
-                'metric_kind': 'accuracy',
-                'metric_unit': 'proportion',
-                'lower_is_better': False,
-                'score_type': 'continuous',
-                'min_score': 0.0,
-                'max_score': 1.0,
-            },
-            'score_details': {
-                'score': 0.0,
-                'details': {'sample_count': '<optional_n>', 'notes': '<optional_context>'},
-                'uncertainty': {
-                    'confidence_interval': {
-                        'lower': 0.0,
-                        'upper': 0.0,
-                        'confidence_level': 0.95,
-                    }
-                },
-            },
-            'generation_config': {
-                'additional_details': {'reasoning_effort': '<optional_effort_level>'},
-            },
-        }
-    ],
-}
+# Dynamically derived from every_eval_ever/schemas/eval.schema.json (never hardcoded).
+RECORD_TEMPLATE: dict[str, Any] = build_record_skeleton('eval.schema.json')
 
 ADAPTER_TEMPLATE = '''\
 """Auto-generated EEE adapter for {benchmark_name}."""
 from __future__ import annotations
 
 import argparse
-import json
-import uuid
+import hashlib
+import sys
 from pathlib import Path
+
+from every_eval_ever.helpers import (
+    SCHEMA_VERSION,
+    SourceConversionResult,
+    SourceRecordFailure,
+    default_failure_report_path,
+    fetch_json,
+    raw_capture,
+    save_evaluation_logs,
+    save_failure_report,
+)
 
 
 def emit_source_version() -> str:
-    return "{source_version}"
+    # MUST fetch real upstream state (ETag/Last-Modified/commit SHA/body hash), never a static literal or URL hash.
+    raise NotImplementedError("Implement real upstream version token fetching")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="{benchmark_name} EEE adapter")
-    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--output-dir", required=False)
     parser.add_argument("--emit-source-version", action="store_true")
     return parser.parse_args(argv)
 
@@ -99,15 +54,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.emit_source_version:
         print(emit_source_version())
         return 0
+    if not args.output_dir:
+        raise ValueError("--output-dir is required unless --emit-source-version is set")
     out_root = Path(args.output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
-    # Write validated records at <output-dir>/<developer>/<model>/<uuid4>.json
-    return 0
+    # Build EvaluationLog instances using SCHEMA_VERSION and write via save_evaluation_logs(...).
+    # Track failures with SourceConversionResult / SourceRecordFailure / save_failure_report(...).
+    raise NotImplementedError("Implement adapter extraction using every_eval_ever.helpers")
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
 '''
+
+
+def get_adapter_contract_summary() -> str:
+    """Return concise reference contract pointing to ``every_eval_ever.helpers`` and schema."""
+    version = get_schema_version()
+    return (
+        f'Target schema: every_eval_ever/schemas/eval.schema.json (version={version})\n'
+        'Use `every_eval_ever.helpers` (SCHEMA_VERSION, fetch_json/fetch_csv, raw_capture, '
+        'get_developer, get_model_id, require_identity, require_finite_number, '
+        'make_evaluation_log/make_evaluation_result/make_metric_config/make_model_info/make_source_metadata, '
+        'save_evaluation_logs, SourceConversionResult, SourceRecordFailure, save_failure_report, '
+        'default_failure_report_path).\n'
+        'Expose `parse_args(argv=None)` with optional `--output-dir` and `--emit-source-version` '
+        '(must return upstream content hash/ETag/SHA, never static literal or URL-only hash).'
+    )
 
 
 @dataclass(frozen=True)
@@ -178,18 +151,21 @@ def render_extraction_prompt(
     source_url: str = '',
     harness: HarnessContext | None = None,
 ) -> str:
-    """Build a compact, template-grounded extraction prompt."""
+    """Build a compact prompt referencing ``every_eval_ever/schemas`` instead of duplicating it."""
     ctx = harness or build_default_harness_context()
-    top_keys = ', '.join(ctx.eval_schema.get('properties', {}).keys())
+    summary = describe_schema_summary('eval.schema.json')
     return (
         'You are an EveryEvalEver (EEE) extraction agent.\n'
-        f'Target schema version: {ctx.schema_version}\n'
-        f'Allowed top-level schema keys: {top_keys}\n'
+        f'Schema source: every_eval_ever/schemas/eval.schema.json (version={ctx.schema_version})\n'
+        f'Required top-level keys: {", ".join(summary["required"])}\n'
+        f'Allowed top-level keys: {", ".join(summary["top_level_properties"].keys())}\n'
+        f'additionalProperties: {summary["additionalProperties"]}\n'
         f'Daemon target datastore: {ctx.daemon_hooks.datastore_repo_id}\n'
         f'Source URL: {source_url or "N/A"}\n\n'
-        'Use this canonical EEE record template:\n'
-        f'{json.dumps(ctx.record_template, indent=2)}\n\n'
+        'Schema structure summary (derived live from eval.schema.json):\n'
+        f'{json.dumps(summary, indent=2)}\n\n'
         'Extract all benchmark evaluation results from the source below as valid JSON '
-        'conforming to the template (single object or list of objects under "records"):\n\n'
+        'conforming to eval.schema.json (single object or list of objects under "records"). '
+        'Do NOT invent scores or placeholder models.\n\n'
         f'{source_text}'
     )

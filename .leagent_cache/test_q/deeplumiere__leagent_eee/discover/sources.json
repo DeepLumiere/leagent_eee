@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "source_id": "hf_daily_papers",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {}
+    },
+    {
+      "source_id": "hf_benchmarks",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {
+        "tags": [
+          "benchmark",
+          "evaluation",
+          "leaderboard"
+        ]
+      }
+    },
+    {
+      "source_id": "inspect_evals",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {
+        "repo": "UKGovernmentBEIS/inspect_evals"
+      }
+    },
+    {
+      "source_id": "lm_evaluation_harness",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {
+        "repo": "EleutherAI/lm-evaluation-harness"
+      }
+    },
+    {
+      "source_id": "epoch_ai",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {
+        "url": "https://epoch.ai/data/benchmark_data.zip"
+      }
+    },
+    {
+      "source_id": "arxiv",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {
+        "categories": [
+          "cs.CL",
+          "cs.LG",
+          "cs.AI",
+          "cs.CV",
+          "cs.RO"
+        ]
+      }
+    },
+    {
+      "source_id": "rss_newsletters",
+      "enabled": true,
+      "tier": 1,
+      "timeout_seconds": 30,
+      "max_items": 50,
+      "config": {
+        "feeds": []
+      }
+    }
+  ]
+}

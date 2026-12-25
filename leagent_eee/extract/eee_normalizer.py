@@ -131,11 +131,21 @@ def infer_model_deployment_and_availability(
     return 'unknown', 'unknown'
 
 
-def _slug_component(raw: str, fallback: str = 'leagent_eee') -> str:
+def _slug_component(
+    raw: str,
+    fallback: str = 'leagent_eee',
+    *,
+    max_len: int = 80,
+) -> str:
     cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', raw.strip()).strip('._-')
     sanitized = sanitize_filename(cleaned) if cleaned else ''
     if not sanitized or sanitized.lower() in {'unknown', 'data'}:
-        return fallback
+        sanitized = fallback
+    if len(sanitized.encode('utf-8')) > max_len:
+        digest = hashlib.sha1(raw.strip().encode('utf-8', errors='replace')).hexdigest()[:8]
+        keep = max(1, max_len - len(digest) - 1)
+        prefix = sanitized[:keep].rstrip('._-')
+        sanitized = f'{prefix}_{digest}' if prefix else f'{fallback[:keep]}_{digest}'
     return sanitized
 
 
@@ -235,11 +245,17 @@ _PLACEHOLDER_MODEL_PREFIXES: tuple[str, ...] = (
     'without ',
     'ablation',
     'proposed ',
+    'search only',
+)
+_PLACEHOLDER_MODEL_RE = re.compile(
+    r'^(?:top[-_ ]?\d+[a-z]?|rank[-_ ]?\d+|model[-_ ]?\d+|system[-_ ]?\d+|'
+    r'entry[-_ ]?\d+|config[-_ ]?\d+|run[-_ ]?\d+|baseline[-_ ]?\d+)$',
+    re.IGNORECASE,
 )
 
 
 def is_placeholder_model_name(raw: str | None) -> bool:
-    """Return True if ``raw`` is a relative/generic table label like ``Ours`` or ``Baseline``."""
+    """Return True if ``raw`` is a relative/generic table label like ``Ours``, ``Baseline``, or ``Top-2a``."""
     text = str(raw or '').strip()
     if not text:
         return True
@@ -254,7 +270,48 @@ def is_placeholder_model_name(raw: str | None) -> bool:
         return True
     if cleaned in _PLACEHOLDER_MODEL_EXACT:
         return True
+    if _PLACEHOLDER_MODEL_RE.match(cleaned):
+        return True
     return any(cleaned.startswith(pref) for pref in _PLACEHOLDER_MODEL_PREFIXES)
+
+
+_GENERIC_BENCHMARK_NAMES: frozenset[str] = frozenset(
+    {
+        'best generalist policy',
+        'results',
+        'main results',
+        'leaderboard',
+        'comparison',
+        'ablation',
+        'ablations',
+        'summary',
+        'overview',
+        'performance comparison',
+        'benchmark',
+        'evaluation',
+        'extracted_benchmark',
+        'extracted_leaderboard',
+        'paper_benchmark',
+    }
+)
+
+
+def validate_benchmark_name(name: str | None) -> str:
+    """Return an error reason if ``name`` looks like scraped table/caption junk, else ''."""
+    cleaned = ' '.join(str(name or '').split()).strip()
+    if not cleaned or len(cleaned) < 2:
+        return 'empty_benchmark_name'
+    if len(cleaned) > 120:
+        return 'benchmark_name_too_long_likely_table_dump'
+    if cleaned.lower() in _GENERIC_BENCHMARK_NAMES:
+        return 'generic_section_heading_not_benchmark'
+    if cleaned.count('OOM') >= 2 or cleaned.count('↑') >= 2 or cleaned.count('↓') >= 2:
+        return 'concatenated_table_header_in_benchmark_name'
+    if cleaned.endswith('.') and len(cleaned.split()) >= 6:
+        return 'sentence_caption_not_benchmark_name'
+    if cleaned.lower().startswith(('ablations on ', 'performance comparison ', 'comparison with ')):
+        return 'caption_or_ablation_heading_not_benchmark_name'
+    return ''
 
 
 def resolve_evaluator_relationship(
@@ -330,12 +387,157 @@ _HF_MIRROR_ORGS = frozenset(
     {'bartowski', 'unsloth', 'lmstudio-community', 'mlx-community', 'quantfactory', 'mradermacher'}
 )
 _HF_QUANT_SUFFIXES = ('-gguf', '-awq', '-gptq', '-fp8', '-int4', '-int8', '-exl2', '-mlx')
+_HF_WEIGHT_EXTS = ('.safetensors', '.bin', '.gguf', '.pt', '.pth', '.onnx', '.msgpack', '.h5')
+_HF_CLOSED_LICENSE_HINTS = (
+    'proprietary',
+    'closed',
+    'commercial-only',
+    'internal',
+    'private',
+)
 _MODELS_DEV_CACHE: dict[str, Any] | None = None
+_HF_META_CACHE: dict[str, HFModelMetadata | None] = {}
+
+
+@dataclass(frozen=True)
+class HFModelMetadata:
+    """Evidence-backed metadata for a Hugging Face Hub model repo.
+
+    A model being present on Hugging Face does NOT imply ``open_weights``.
+    """
+
+    model_id: str
+    developer: str
+    gated: bool | str = False
+    private: bool = False
+    has_weights: bool = False
+    license: str = ''
+    is_mirror: bool = False
+    tags: tuple[str, ...] = ()
+    weight_files_sample: tuple[str, ...] = ()
 
 
 def _is_hf_quant_mirror(mid: str) -> bool:
     org, _, repo = mid.partition('/')
     return org.lower() in _HF_MIRROR_ORGS or repo.lower().endswith(_HF_QUANT_SUFFIXES)
+
+
+def _extract_hf_model_metadata(item: dict[str, Any]) -> HFModelMetadata | None:
+    mid = str(item.get('id') or item.get('modelId') or '').strip()
+    if '/' not in mid:
+        return None
+    org = mid.split('/', 1)[0].strip()
+    if not org:
+        return None
+    gated = item.get('gated', False)
+    private = bool(item.get('private', False))
+    siblings = item.get('siblings') or []
+    weight_files = [
+        str(s.get('rfilename') or '')
+        for s in siblings
+        if isinstance(s, dict)
+        and str(s.get('rfilename') or '').lower().endswith(_HF_WEIGHT_EXTS)
+    ]
+    tags = tuple(str(t).strip().lower() for t in (item.get('tags') or []) if isinstance(t, str))
+    card_data = item.get('cardData') if isinstance(item.get('cardData'), dict) else {}
+    license_val = str(card_data.get('license') or '').strip().lower()
+    if not license_val:
+        for t in tags:
+            if t.startswith('license:'):
+                license_val = t.split(':', 1)[1].strip()
+                break
+    return HFModelMetadata(
+        model_id=mid,
+        developer=org,
+        gated=gated if isinstance(gated, (bool, str)) else bool(gated),
+        private=private,
+        has_weights=bool(weight_files),
+        license=license_val,
+        is_mirror=_is_hf_quant_mirror(mid),
+        tags=tags,
+        weight_files_sample=tuple(weight_files[:5]),
+    )
+
+
+def classify_hf_model_availability(meta: HFModelMetadata) -> tuple[str, str]:
+    """Return ``(deployment_type, model_availability)`` from verified HF metadata.
+
+    Only returns ``open_weights`` when downloadable weights are actually present
+    in a non-gated, non-private repo without a proprietary license tag.
+    """
+    if meta.private:
+        return 'externally_managed', 'closed_weights'
+    is_gated = bool(meta.gated)
+    has_closed_license = any(h in meta.license for h in _HF_CLOSED_LICENSE_HINTS)
+    if meta.has_weights and not is_gated and not has_closed_license:
+        return 'self_deployed', 'open_weights'
+    return 'unknown', 'unknown'
+
+
+def resolve_hf_model_metadata(
+    model_raw: str,
+    *,
+    hf_fetcher: Callable[[str], Any] | None = None,
+    timeout: float = 5.0,
+) -> HFModelMetadata | None:
+    """Resolve a model name to verified :class:`HFModelMetadata` via HF Hub API."""
+    if hf_fetcher is None and (
+        os.environ.get('PYTEST_CURRENT_TEST')
+        or os.environ.get('LEAGENT_DISABLE_HF_LOOKUP') == '1'
+    ):
+        return None
+
+    base_name, _ = strip_model_qualifiers(model_raw)
+    raw_with_org = base_name.strip()
+    if '/' in base_name:
+        base_name = base_name.split('/', 1)[1].strip()
+    if len(base_name) < 3:
+        return None
+
+    cache_key = raw_with_org.lower() if '/' in raw_with_org else base_name.lower()
+    if hf_fetcher is None and cache_key in _HF_META_CACHE:
+        return _HF_META_CACHE[cache_key]
+
+    fetch = hf_fetcher if hf_fetcher is not None else (lambda u: _default_hf_model_search(u, timeout=timeout))
+
+    if '/' in raw_with_org:
+        direct_url = f'https://huggingface.co/api/models/{raw_with_org}'
+        try:
+            direct_item = fetch(direct_url)
+            if isinstance(direct_item, dict):
+                meta = _extract_hf_model_metadata(direct_item)
+                if meta is not None:
+                    if hf_fetcher is None:
+                        _HF_META_CACHE[cache_key] = meta
+                    return meta
+        except Exception:
+            pass
+
+    resolved = resolve_hf_model_id(model_raw, hf_fetcher=hf_fetcher, timeout=timeout)
+    if resolved is None:
+        if hf_fetcher is None:
+            _HF_META_CACHE[cache_key] = None
+        return None
+    mid, org = resolved
+    try:
+        detail = fetch(f'https://huggingface.co/api/models/{mid}')
+        if isinstance(detail, dict):
+            meta = _extract_hf_model_metadata(detail)
+            if meta is not None:
+                if hf_fetcher is None:
+                    _HF_META_CACHE[cache_key] = meta
+                return meta
+    except Exception:
+        pass
+    fallback_meta = HFModelMetadata(
+        model_id=mid,
+        developer=org,
+        gated=False,
+        private=False,
+        has_weights=False,
+        is_mirror=_is_hf_quant_mirror(mid),
+    )
+    return fallback_meta
 
 
 def resolve_hf_model_id(
@@ -685,12 +887,19 @@ def canonical_repo_path(
         raise ValueError('model_info must be an object to compute datastore path')
     model_id = model_info.get('id')
     developer = model_info.get('developer')
-    return datastore_repo_file_path(
+    repo_path = datastore_repo_file_path(
         collection,
         model_id,
         developer,
         f'{uuid.uuid4()}.json',
     )
+    for part in repo_path.split('/'):
+        if len(part.encode('utf-8')) > 255:
+            raise ValueError(
+                f'Datastore path component exceeds 255 bytes ({len(part.encode("utf-8"))}): '
+                f'{part[:64]!r}...'
+            )
+    return repo_path
 
 
 def stage_path_for_record(
@@ -1037,11 +1246,7 @@ def normalize_extracted_record(
         inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
             m_name, m_id, m_dev
         )
-        if details.get('hf_resolved') == 'true':
-            if inferred_deploy == 'unknown':
-                inferred_deploy = 'self_deployed'
-            if inferred_avail == 'unknown':
-                inferred_avail = 'open_weights'
+        # Never assume hf_resolved alone implies open_weights/self_deployed.
         if details.get('deployment_type') not in _VALID_DEPLOY_TYPES or details.get('deployment_type') == 'unknown':
             details['deployment_type'] = inferred_deploy
         if details.get('model_availability') not in _VALID_AVAIL_TYPES or details.get('model_availability') == 'unknown':
@@ -1578,17 +1783,35 @@ class ModelResolver:
                     strategy='eee_github_seed',
                 )
 
-        # 7. Hugging Face Hub canonical model lookup
+        # 7. Hugging Face Hub canonical model lookup (evidence-based availability, NOT blind open_weights)
         if self.enable_hf_lookup:
-            hf_match = resolve_hf_model_id(base_raw or raw, hf_fetcher=self.hf_fetcher)
-            if hf_match is not None:
-                hf_id, hf_dev = hf_match
-                inferred_deploy, _ = infer_model_deployment_and_availability(
-                    base_raw or raw,
-                    hf_id,
-                    hf_dev,
-                )
-                eff_deploy = inferred_deploy if inferred_deploy != 'unknown' else 'self_deployed'
+            hf_meta = resolve_hf_model_metadata(base_raw or raw, hf_fetcher=self.hf_fetcher)
+            if hf_meta is not None:
+                hf_id, hf_dev = hf_meta.model_id, hf_meta.developer
+                eff_deploy, eff_avail = classify_hf_model_availability(hf_meta)
+                # Only fall back to name hints when metadata is NOT contradicted by gated/proprietary status.
+                has_closed_license = any(h in hf_meta.license for h in _HF_CLOSED_LICENSE_HINTS)
+                if (
+                    eff_deploy == 'unknown'
+                    and eff_avail == 'unknown'
+                    and not bool(hf_meta.gated)
+                    and not has_closed_license
+                    and not hf_meta.private
+                ):
+                    inferred_deploy, inferred_avail = infer_model_deployment_and_availability(
+                        base_raw or raw,
+                        hf_id,
+                        hf_dev,
+                    )
+                    eff_deploy = inferred_deploy
+                    eff_avail = inferred_avail
+                extra_details: dict[str, str] = {
+                    'hf_resolved': 'true',
+                    'hf_gated': str(hf_meta.gated).lower(),
+                    'hf_has_weights': str(hf_meta.has_weights).lower(),
+                }
+                if hf_meta.license:
+                    extra_details['hf_license'] = hf_meta.license
                 return ModelResolution(
                     resolved=True,
                     model_id=hf_id,
@@ -1599,8 +1822,8 @@ class ModelResolver:
                         'aliases': [base_raw] if base_raw and base_raw != hf_id else [],
                         'settingAliases': [],
                         'deployment_type': eff_deploy,
-                        'model_availability': 'open_weights',
-                        'additional_details': {'hf_resolved': 'true'},
+                        'model_availability': eff_avail,
+                        'additional_details': extra_details,
                     },
                     strategy='hf_hub',
                 )
@@ -1903,11 +2126,7 @@ def hydrate_thin_score(
         avail_type = inferred_avail
 
     model_details = _stringify_details(m_card.get('additional_details'))
-    if model_details.get('hf_resolved') == 'true':
-        if avail_type in ('', 'unknown'):
-            avail_type = 'open_weights'
-        if deploy_type in ('', 'unknown'):
-            deploy_type = 'self_deployed'
+    # Never assume hf_resolved alone implies open_weights/self_deployed.
     model_details['deployment_type'] = deploy_type
     model_details['model_availability'] = avail_type
 

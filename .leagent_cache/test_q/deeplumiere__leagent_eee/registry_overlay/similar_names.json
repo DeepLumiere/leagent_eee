@@ -1,0 +1,11 @@
+{
+  "organizations": {},
+  "harnesses": {
+    "leagent_eee": [
+      "leagent-eee"
+    ]
+  },
+  "benchmarks": {},
+  "metrics": {},
+  "tasks": {}
+}

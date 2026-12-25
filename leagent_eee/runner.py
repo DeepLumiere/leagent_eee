@@ -31,6 +31,7 @@ from leagent_eee.extract.eee_normalizer import (
     normalize_extracted_record,
     quarantine_score,
     stage_path_for_record,
+    validate_benchmark_name,
 )
 from leagent_eee.registry.catalog_store import CatalogStore
 from leagent_eee.registry.overlay import RegistryOverlay
@@ -340,12 +341,21 @@ def register_local_adapters(
     for root_dir in candidate_dirs:
         if not root_dir.is_dir():
             continue
+        # Canonical nested layout (<key>/benchmark.json + <key>/adapter.py) first,
+        # then legacy flat layout (<key>_benchmark.json + <key>_adapter.py).
+        discovered_pairs: list[tuple[str, Path, Path]] = []
+        for card_path in sorted(root_dir.glob('*/benchmark.json')):
+            stem = card_path.parent.name
+            adapter_path = card_path.parent / 'adapter.py'
+            if stem and adapter_path.is_file():
+                discovered_pairs.append((stem, card_path, adapter_path))
         for card_path in sorted(root_dir.glob('*_benchmark.json')):
             stem = card_path.name[: -len('_benchmark.json')]
-            if not stem or stem in seen_keys:
-                continue
             adapter_path = root_dir / f'{stem}_adapter.py'
-            if not adapter_path.is_file():
+            if stem and adapter_path.is_file():
+                discovered_pairs.append((stem, card_path, adapter_path))
+        for stem, card_path, adapter_path in discovered_pairs:
+            if not stem or stem in seen_keys:
                 continue
             seen_keys.add(stem)
             try:
@@ -899,11 +909,27 @@ def sync_sources(
 
                 # Normalize path without data/data/ duplication and stage at canonical UUID path
                 _ = _normalize_output_rel_path(jf, data_root)
+                bad_bnames = [
+                    validate_benchmark_name(er.get('evaluation_name'))
+                    for er in (rec.get('evaluation_results') or [])
+                    if isinstance(er, dict) and validate_benchmark_name(er.get('evaluation_name'))
+                ]
+                if bad_bnames:
+                    validation_errors.append(f'invalid_benchmark_name: {bad_bnames[0]}')
+                    continue
+
                 repo_path, path_err = stage_path_for_record(
                     rec,
                     default_collection=default_bench_name or akey,
                 )
-                staged_path = eff_datastore.stage_record(repo_path, rec)
+                if path_err:
+                    validation_errors.append(path_err)
+                    continue
+                try:
+                    staged_path = eff_datastore.stage_record(repo_path, rec)
+                except (ValueError, OSError) as exc:
+                    validation_errors.append(f'stage_error[{repo_path[:80]}]: {exc}')
+                    continue
                 vrep = validate_aggregate(
                     staged_path,
                     repo_path=repo_path,
@@ -942,7 +968,14 @@ def sync_sources(
                                     rec_fixed,
                                     default_collection=default_bench_name or akey,
                                 )
-                                sp_fixed = eff_datastore.stage_record(rp_fixed, rec_fixed)
+                                if pe_fixed:
+                                    validation_errors.append(pe_fixed)
+                                    continue
+                                try:
+                                    sp_fixed = eff_datastore.stage_record(rp_fixed, rec_fixed)
+                                except (ValueError, OSError) as exc:
+                                    validation_errors.append(f'stage_error[{rp_fixed[:80]}]: {exc}')
+                                    continue
                                 vr_fixed = validate_aggregate(
                                     sp_fixed,
                                     repo_path=rp_fixed,

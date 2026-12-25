@@ -729,9 +729,20 @@ class DatastoreSync:
         return self.api
 
     def stage_record(self, rel_path: str, record: dict[str, Any]) -> Path:
-        """Stage a validated EEE record locally under ``data/...``."""
+        """Stage a validated EEE record locally under ``data/...``.
+
+        Enforces per-component UTF-8 byte length <= 255 (POSIX ``NAME_MAX``) so
+        corrupted benchmark/model names fail loudly with ``ValueError`` instead of
+        crashing later with ``OSError: [Errno 36] File name too long``.
+        """
         assert_repo_allowed(self.repo_id)
         safe = _safe_rel_path(rel_path)
+        for part in safe.parts:
+            byte_len = len(part.encode('utf-8'))
+            if byte_len > 255:
+                raise ValueError(
+                    f'Path component exceeds 255 bytes ({byte_len}): {part[:64]!r}...'
+                )
         target = self.local_root / safe
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
