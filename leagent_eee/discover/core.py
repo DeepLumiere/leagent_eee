@@ -145,6 +145,18 @@ DEFAULT_DISCOVER_SOURCES: dict[str, Any] = {
             'max_items': 40,
             'config': {'max_per_list': 25},
         },
+        {
+            'source_id': 'web_search',
+            'enabled': True,
+            'tier': 1,
+            'timeout_seconds': 45,
+            'max_items': 40,
+            'config': {
+                'max_queries_per_run': 4,
+                'max_results_per_query': 6,
+                'search_depth': 'basic',
+            },
+        },
     ],
 }
 
@@ -1505,6 +1517,18 @@ def run_discovery(
         catalog = cs_cls(state_store)
 
     sources_cfg = list(sources_doc.get('sources') or [])
+    sources_dirty = False
+    # Automatically register newly added built-in readers (e.g. web_search) into HF discover/sources.json.
+    existing_sids = {str(s.get('source_id') or '').strip() for s in sources_cfg if isinstance(s, dict)}
+    for default_src in DEFAULT_DISCOVER_SOURCES['sources']:
+        dsid = str(default_src.get('source_id') or '').strip()
+        if dsid and dsid not in existing_sids:
+            sources_cfg.append(dict(default_src))
+            existing_sids.add(dsid)
+            sources_dirty = True
+    if sources_dirty:
+        sources_doc['sources'] = sources_cfg
+
     settings_cfg = sources_doc.get('settings') if isinstance(sources_doc.get('settings'), dict) else {}
     only_set = set(only_sources) if only_sources else None
     sources_attempted = sum(
@@ -1533,6 +1557,53 @@ def run_discovery(
         liveness_checker=liveness_checker,
         settings=settings_cfg,
     )
+
+    # Auto-persist newly discovered org eval hubs from catalog candidates into HF discover/sources.json.
+    hubs_entry = next(
+        (s for s in sources_cfg if isinstance(s, dict) and s.get('source_id') == 'curated_web_hubs'),
+        None,
+    )
+    if hubs_entry is not None:
+        hub_cfg = hubs_entry.setdefault('config', {})
+        hubs_list = hub_cfg.setdefault('hubs', [])
+        known_hub_urls = {
+            canonicalize_url(str(h.get('url') or ''))
+            for h in hubs_list
+            if isinstance(h, dict) and h.get('url')
+        }
+        now_iso = _utc_now(now).isoformat()
+        for cat_item in discovered_state.get('catalog') or []:
+            if not isinstance(cat_item, dict):
+                continue
+            rm = cat_item.get('raw_meta') if isinstance(cat_item.get('raw_meta'), dict) else {}
+            hub_url = canonicalize_url(str(rm.get('suggested_org_hub') or ''))
+            if not hub_url or hub_url in known_hub_urls:
+                continue
+            if float(cat_item.get('score') or 0.0) < 0.65:
+                continue
+            hubs_list.append(
+                {
+                    'url': hub_url,
+                    'org': str(cat_item.get('organization') or ''),
+                    'title': str(cat_item.get('organization') or hub_url),
+                    'mode': 'hub',
+                    'kind': 'leaderboard',
+                    'task': str(rm.get('task') or 'llm'),
+                    'auto_discovered': True,
+                    'added_at': now_iso,
+                }
+            )
+            known_hub_urls.add(hub_url)
+            sources_dirty = True
+
+    if sources_dirty:
+        sources_doc['sources'] = sources_cfg
+        sources_doc['updated_at'] = _utc_now(now).isoformat()
+        state_store.write_json(
+            'discover/sources.json',
+            sources_doc,
+            commit_message='Auto-sync discovery sources & org hubs in HF discover/sources.json',
+        )
 
     state_store.write_json(
         'discover/discovered.json',

@@ -12,6 +12,7 @@ from leagent_eee.discover.sources.inspect_evals import read_inspect_evals
 from leagent_eee.discover.sources.lm_eval_harness import read_lm_eval_harness
 from leagent_eee.discover.sources.openreview_benchmarks import read_openreview_benchmarks
 from leagent_eee.discover.sources.rss_newsletters import read_rss_newsletters
+from leagent_eee.discover.sources.web_search_discovery import read_web_search_discovery
 
 __all__ = [
     'read_arxiv',
@@ -26,4 +27,5 @@ __all__ = [
     'read_lm_eval_harness',
     'read_openreview_benchmarks',
     'read_rss_newsletters',
+    'read_web_search_discovery',
 ]

@@ -175,3 +175,63 @@ def verify_adapter_outputs(
         )
 
     return VerificationReport(passed=not errors, errors=errors, warnings=warnings)
+
+
+@dataclass
+class QualityRemark:
+    """Structured quality gate verdict attached to every onboarding attempt."""
+
+    grade: str  # 'pass' | 'reject'
+    score: float  # 0.0 .. 1.0
+    reasons: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return self.grade == 'pass'
+
+    def to_dict(self) -> dict[str, Any]:
+        return {'grade': self.grade, 'score': round(self.score, 3), 'reasons': list(self.reasons)}
+
+
+def evaluate_onboarding_quality(
+    *,
+    benchmark_name: str,
+    records_count: int,
+    valid_records_count: int,
+    adapter_code: str = '',
+    json_files: list[Path] | None = None,
+    min_distinct_models: int = 2,
+) -> QualityRemark:
+    """Strict quality remark check ensuring random/non-eval junk never passes onboarding."""
+    reasons: list[str] = []
+    score = 1.0
+
+    bname_err = validate_benchmark_name(benchmark_name)
+    if bname_err:
+        reasons.append(f'bad_benchmark_name: {bname_err}')
+        score -= 0.4
+
+    if records_count <= 0 or valid_records_count <= 0:
+        reasons.append('zero_valid_records')
+        score -= 0.6
+    elif valid_records_count < records_count:
+        ratio = valid_records_count / records_count
+        if ratio < 0.8:
+            reasons.append(f'low_valid_ratio: {valid_records_count}/{records_count}')
+            score -= 0.3
+
+    if adapter_code:
+        code_rep = verify_adapter_code(adapter_code, strict_helpers=True)
+        if not code_rep.passed:
+            reasons.extend(f'adapter_code: {e}' for e in code_rep.errors[:5])
+            score -= 0.5
+
+    if json_files is not None:
+        out_rep = verify_adapter_outputs(json_files, min_distinct_models=min_distinct_models)
+        if not out_rep.passed:
+            reasons.extend(f'output_check: {e}' for e in out_rep.errors[:5])
+            score -= 0.5
+
+    clamped = max(0.0, min(1.0, score))
+    grade = 'pass' if not reasons else 'reject'
+    return QualityRemark(grade=grade, score=clamped, reasons=reasons)

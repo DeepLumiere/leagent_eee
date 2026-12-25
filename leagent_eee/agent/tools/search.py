@@ -62,13 +62,18 @@ def web_search(
     query: str,
     *,
     max_results: int = 8,
+    time_range: str | None = None,
+    search_depth: str = 'basic',
+    include_domains: list[str] | None = None,
+    exclude_domains: list[str] | None = None,
+    topic: str = 'general',
     provider_override: Callable[[str, int], list[SearchResult]] | None = None,
 ) -> list[SearchResult]:
     """Run a web search using whichever configured provider env var is available.
 
     Supported providers (checked in order):
+    - ``TAVILY_API_KEY`` (Tavily — supports ``time_range``, ``search_depth``, ``include_domains``, ``exclude_domains``)
     - ``SERPER_API_KEY`` (Google Serper)
-    - ``TAVILY_API_KEY`` (Tavily)
     - ``BRAVE_API_KEY`` (Brave Search)
     - ``GOOGLE_CSE_API_KEY`` + ``GOOGLE_CSE_CX`` (Google Programmable Search)
     Returns ``[]`` if no web search provider is configured.
@@ -80,11 +85,42 @@ def web_search(
     if provider_override is not None:
         return provider_override(q, limit)
 
+    tavily_key = os.environ.get('TAVILY_API_KEY', '').strip()
+    if tavily_key:
+        payload: dict[str, Any] = {
+            'api_key': tavily_key,
+            'query': q,
+            'max_results': limit,
+            'search_depth': search_depth if search_depth in {'basic', 'advanced'} else 'basic',
+            'topic': topic if topic in {'general', 'news'} else 'general',
+        }
+        if time_range in {'day', 'week', 'month', 'year'}:
+            payload['time_range'] = time_range
+        if include_domains:
+            payload['include_domains'] = list(include_domains)
+        if exclude_domains:
+            payload['exclude_domains'] = list(exclude_domains)
+        data = _http_post_json('https://api.tavily.com/search', payload)
+        return [
+            SearchResult(
+                title=str(item.get('title') or ''),
+                url=str(item.get('url') or ''),
+                snippet=str(item.get('content') or '')[:400],
+                source='tavily',
+            )
+            for item in (data.get('results') or [])[:limit]
+            if isinstance(item, dict) and item.get('url')
+        ]
+
     serper_key = os.environ.get('SERPER_API_KEY', '').strip()
     if serper_key:
+        serper_payload: dict[str, Any] = {'q': q, 'num': limit}
+        tbs_map = {'day': 'qdr:d', 'week': 'qdr:w', 'month': 'qdr:m', 'year': 'qdr:y'}
+        if time_range in tbs_map:
+            serper_payload['tbs'] = tbs_map[time_range]
         data = _http_post_json(
             'https://google.serper.dev/search',
-            {'q': q, 'num': limit},
+            serper_payload,
             headers={'X-API-KEY': serper_key},
         )
         return [
@@ -96,23 +132,6 @@ def web_search(
             )
             for item in (data.get('organic') or [])[:limit]
             if isinstance(item, dict) and item.get('link')
-        ]
-
-    tavily_key = os.environ.get('TAVILY_API_KEY', '').strip()
-    if tavily_key:
-        data = _http_post_json(
-            'https://api.tavily.com/search',
-            {'api_key': tavily_key, 'query': q, 'max_results': limit},
-        )
-        return [
-            SearchResult(
-                title=str(item.get('title') or ''),
-                url=str(item.get('url') or ''),
-                snippet=str(item.get('content') or '')[:300],
-                source='tavily',
-            )
-            for item in (data.get('results') or [])[:limit]
-            if isinstance(item, dict) and item.get('url')
         ]
 
     brave_key = os.environ.get('BRAVE_API_KEY', '').strip()

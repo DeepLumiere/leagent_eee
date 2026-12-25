@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from every_eval_ever.schema import get_schema_version
 from every_eval_ever.validator.validation_core import validate_aggregate
 from leagent_eee.adapter_builder import build_adapter_from_structured_source
+from leagent_eee.adapter_verifier import evaluate_onboarding_quality
 from leagent_eee.agent.triage import triage_source
 from leagent_eee.config import LeagentConfig
 from leagent_eee.discover.core import (
@@ -643,6 +644,7 @@ class OnboardLeaderboardResult:
     records_count: int = 0
     valid_records_count: int = 0
     published_count: int = 0
+    quality_remark: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
 
@@ -705,6 +707,26 @@ def onboard_leaderboard(
         er_name = str(results[0].get('evaluation_name') or '').strip()
         if er_name:
             eval_name = er_name
+
+    # Strict quality remark gate before persisting benchmark card, source_registry, or reviewed.json.
+    q_remark = evaluate_onboarding_quality(
+        benchmark_name=eval_name,
+        records_count=build_res.records_count,
+        valid_records_count=len(build_res.valid_files),
+        adapter_code=build_res.adapter_code,
+        json_files=[p for _, p in build_res.valid_files],
+        min_distinct_models=2,
+    )
+    if not q_remark.passed:
+        return OnboardLeaderboardResult(
+            success=False,
+            source=source,
+            adapter_key=adapter_key,
+            records_count=build_res.records_count,
+            valid_records_count=len(build_res.valid_files),
+            quality_remark=q_remark.to_dict(),
+            errors=[f'quality_remark_rejected: {"; ".join(q_remark.reasons)}'],
+        )
 
     benchmark_id = _slugify(source_name or eval_name, fallback=adapter_key)
     source_id = f'{adapter_key}_leaderboard'
@@ -816,6 +838,7 @@ def onboard_leaderboard(
         records_count=build_res.records_count,
         valid_records_count=len(build_res.valid_files),
         published_count=published_count,
+        quality_remark=q_remark.to_dict(),
         errors=[],
     )
 

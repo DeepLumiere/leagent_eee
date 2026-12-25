@@ -75,15 +75,26 @@ def load_sources_doc(store: StateStore, *, persist_if_missing: bool = False) -> 
     for k, v in default_settings.items():
         settings.setdefault(k, copy.deepcopy(v))
 
+    merged_builtin = False
     if not isinstance(doc.get('sources'), list):
         doc['sources'] = copy.deepcopy(DEFAULT_DISCOVER_SOURCES['sources'])
+        merged_builtin = True
+    else:
+        # Ensure built-in readers (e.g. web_search) are auto-available and persisted to HF.
+        existing_ids = {str(s.get('source_id') or '').strip() for s in doc['sources'] if isinstance(s, dict)}
+        for default_src in DEFAULT_DISCOVER_SOURCES['sources']:
+            dsid = str(default_src.get('source_id') or '').strip()
+            if dsid and dsid not in existing_ids:
+                doc['sources'].append(copy.deepcopy(default_src))
+                existing_ids.add(dsid)
+                merged_builtin = True
 
-    if missing and persist_if_missing:
+    if (missing or merged_builtin) and persist_if_missing:
         doc['updated_at'] = _now_iso()
         store.write_json(
             SOURCES_DOC_PATH,
             doc,
-            commit_message='Initialize discover/sources.json in HF StateStore',
+            commit_message='Sync built-in discovery sources in HF StateStore',
         )
     return doc
 

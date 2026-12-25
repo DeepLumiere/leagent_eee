@@ -333,8 +333,12 @@ def test_onboard_queue_per_item_timeout_and_partial_progress(tmp_path: Path, mon
     assert rep.failed == 1
     assert rep.succeeded == 1
     assert any('per_item_timeout_exceeded' in e for e in rep.errors)
-    # Slow item timed out and was marked reviewed, fast item succeeded, queue is now empty
-    assert rep.remaining_catalog == 0
+    # Slow item timed out (transient -> retry_pending, kept in discovered.json), fast item succeeded
+    assert rep.remaining_catalog == 1
+    reviewed = store.read_json('discover/reviewed.json')
+    assert reviewed['items']['p_slow']['decision'] == 'retry_pending'
+    rem_ids = [p['candidate_id'] for p in store.read_json('discover/discovered.json')['papers']]
+    assert rem_ids == ['p_slow']
 
 
 def test_onboard_discovered_queue_checkpoints_hf_per_item_and_isolates_failures(
@@ -425,8 +429,12 @@ def test_adapter_builder_prompt_and_contract_follow_every_eval_ever_helpers() ->
     assert 'missing top-level parse_args' in _check_adapter_code_contract(
         'print("hi") # --output-dir --emit-source-version'
     )
+    assert 'missing_eee_helpers' in _check_adapter_code_contract(
+        'def parse_args(argv=None):\n    return ("--output-dir", "--emit-source-version")\n'
+    )
     assert (
         _check_adapter_code_contract(
+            'from every_eval_ever.helpers import SCHEMA_VERSION\n'
             'def parse_args(argv=None):\n    return ("--output-dir", "--emit-source-version")\n'
         )
         == ''
