@@ -239,3 +239,32 @@ def test_run_discovery_persists_web_search_and_discovered_org_hubs_to_hf_state(t
     assert 'https://neworg.ai/benchmarks' in hub_urls
 
 
+def test_openreview_uses_term_param_not_query():
+    from leagent_eee.discover.sources.openreview_benchmarks import read_openreview_benchmarks
+
+    captured = []
+
+    def fake_fetch(url: str):
+        captured.append(url)
+        return {
+            'notes': [
+                {
+                    'id': 'abc123',
+                    'forum': 'abc123',
+                    'cdate': 1700000000000,
+                    'content': {
+                        'title': {'value': 'FooBench: A Benchmark'},
+                        'abstract': {'value': 'We evaluate LLMs at https://foobench.ai'},
+                    },
+                }
+            ]
+        }
+
+    out = read_openreview_benchmarks({'source_id': 'openreview_benchmarks', 'config': {'fetcher': fake_fetch}}, {})
+    assert len(captured) == 1
+    assert 'term=' in captured[0]
+    assert 'query=' not in captured[0]
+    assert len(out.candidates) >= 1
+
+
+

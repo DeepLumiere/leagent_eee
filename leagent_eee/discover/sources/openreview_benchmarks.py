@@ -41,7 +41,7 @@ def read_openreview_benchmarks(
     fetcher = cfg.get('fetcher')
     timeout_s = coerce_timeout(source_cfg.get('timeout_seconds'), 25.0, cap=25.0)
     invitations = list(cfg.get('invitations') or [])
-    search_query = str(cfg.get('query') or 'benchmark leaderboard evaluation').strip()
+    search_query = str(cfg.get('term') or cfg.get('query') or 'benchmark leaderboard evaluation').strip()
     limit = max(1, min(100, int(cfg.get('limit') or 30)))
 
     candidates: list[DiscoveredCandidate] = []
@@ -63,7 +63,7 @@ def read_openreview_benchmarks(
         endpoints.append(
             (
                 f'search:{search_query}',
-                f'https://api2.openreview.net/notes/search?query={quote_plus(search_query)}&limit={limit}',
+                f'https://api2.openreview.net/notes/search?term={quote_plus(search_query)}&limit={limit}',
             )
         )
 
