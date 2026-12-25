@@ -56,11 +56,30 @@ def read_pdf_bytes(pdf_url_or_path: str) -> tuple[bytes, int]:
     if local_path.exists() and local_path.is_file():
         raw_bytes = local_path.read_bytes()
     else:
-        resp = httpx.get(target, follow_redirects=True, timeout=60.0)
-        resp.raise_for_status()
-        raw_bytes = resp.content
+        headers = {
+            'User-Agent': (
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+            ),
+            'Accept': 'application/pdf,*/*;q=0.8',
+        }
+        last_exc: Exception | None = None
+        raw_bytes = b''
+        for attempt in range(2):
+            try:
+                resp = httpx.get(target, headers=headers, follow_redirects=True, timeout=60.0)
+                resp.raise_for_status()
+                raw_bytes = resp.content
+                # Validate PDF can actually be parsed before returning (catches truncated streams)
+                reader = PdfReader(io.BytesIO(raw_bytes), strict=False)
+                return raw_bytes, len(reader.pages)
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(1.0)
+        raise RuntimeError(f'Failed to read PDF from {target}: {last_exc}') from last_exc
 
-    reader = PdfReader(io.BytesIO(raw_bytes))
+    reader = PdfReader(io.BytesIO(raw_bytes), strict=False)
     return raw_bytes, len(reader.pages)
 
 

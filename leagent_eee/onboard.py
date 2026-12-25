@@ -99,6 +99,7 @@ def _is_transient_failure(err: str) -> bool:
             '504 ',
             'service unavailable',
             'bad gateway',
+            'stream has ended unexpectedly',
         )
     )
 

@@ -191,6 +191,11 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Automatically register unknown models during paper onboarding instead of quarantining',
     )
+    p_oq.add_argument(
+        '--triage',
+        action='store_true',
+        help='Run pre-build TriageAgent (search + repo inspection) before onboarding each candidate',
+    )
     p_oq.add_argument('--dry-run', action='store_true', help='Do not push to HF Hub')
     p_oq.add_argument('--json', action='store_true', help='Emit machine-readable JSON output')
 
@@ -388,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
             adapter_dir=Path(args.adapter_dir) if args.adapter_dir else None,
             publish=not args.dry_run,
             auto_register_models=args.auto_register_models,
+            enable_triage=bool(getattr(args, 'triage', False)),
             store=store,
         )
         print(_dump_json(asdict(rep_q)))

@@ -59,6 +59,15 @@ def verify_adapter_code(code: str, *, strict_helpers: bool = True) -> Verificati
                 imported_names.add(alias.name)
             if top in BANNED_ADAPTER_MODULES:
                 errors.append(f'banned_dependency: do not import {top!r}')
+            if node.module == 'every_eval_ever.helpers':
+                from every_eval_ever import helpers as eee_helpers
+                valid_exports = set(getattr(eee_helpers, '__all__', ()))
+                for alias in node.names:
+                    if alias.name != '*' and valid_exports and alias.name not in valid_exports:
+                        errors.append(
+                            f'invalid_eee_helper_import: {alias.name!r} is not in every_eval_ever.helpers '
+                            f'(valid: {sorted(valid_exports)})'
+                        )
         elif isinstance(node, ast.ExceptHandler):
             if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
                 errors.append(f'silent_except_pass: line {node.lineno}')

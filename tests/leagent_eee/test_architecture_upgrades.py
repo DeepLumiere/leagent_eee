@@ -338,6 +338,14 @@ def parse_args(argv=None):
     assert not rep2.passed
     assert any('unstable_source_version' in e for e in rep2.errors)
 
+    bad_import = bad.replace(
+        'from every_eval_ever.helpers import SCHEMA_VERSION',
+        'from every_eval_ever.helpers import SCHEMA_VERSION, fetch_html, parse_args',
+    )
+    rep3 = verify_adapter_code(bad_import, strict_helpers=True)
+    assert not rep3.passed
+    assert any('invalid_eee_helper_import' in e for e in rep3.errors)
+
 
 def test_runner_discovers_canonical_nested_adapter_layout(tmp_path: Path):
     from leagent_eee.config import LeagentConfig

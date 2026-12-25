@@ -101,13 +101,15 @@ def get_adapter_contract_summary() -> str:
             except (TypeError, ValueError):
                 sigs.append(f'  - {name}')
     sig_block = '\n'.join(sigs)
+    all_exports = ', '.join(sorted(getattr(eee_helpers, '__all__', ())))
     return (
         f'Target schema: every_eval_ever/schemas/eval.schema.json (version={version})\n'
+        f'ONLY valid imports from `every_eval_ever.helpers`: {all_exports}\n'
+        '(Do NOT import `fetch_html` or `parse_args` from `every_eval_ever.helpers` — they do not exist there!)\n'
         'Use `every_eval_ever.eval_types` (`EvaluationLog`, `EvaluationResult`, `EvalLibrary`, `MetricConfig`, '
         '`ModelInfo`, `ScoreDetails`, `SourceDataUrl`, `SourceMetadata`) OR exact helper signatures below '
         '(NEVER guess undocumented kwargs!):\n'
         f'{sig_block}\n'
-        'Also import `SCHEMA_VERSION` and `raw_capture` from `every_eval_ever.helpers`.\n'
         'Expose `parse_args(argv=None)` with optional `--output-dir` and `--emit-source-version` '
         '(must return upstream content hash/ETag/SHA, never static literal or URL-only hash).'
     )
