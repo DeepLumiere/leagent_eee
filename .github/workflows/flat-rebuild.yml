@@ -13,7 +13,7 @@
 #   - optional `EEE_DATASTORE_REPO_ID` repository variable to point a
 #     rehearsal run at a throwaway repository.
 
-name: Flat rebuild
+name: "[upstream] Flat Rebuild"
 
 on:
   workflow_run:

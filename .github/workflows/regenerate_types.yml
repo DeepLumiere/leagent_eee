@@ -1,4 +1,4 @@
-name: Regenerate Pydantic types
+name: "[upstream] Regenerate Pydantic Types"
 
 on:
   workflow_dispatch:

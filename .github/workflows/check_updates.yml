@@ -1,4 +1,4 @@
-name: Check Benchmark Updates
+name: "[leagent] 2. Check Updates"
 
 on:
   schedule:

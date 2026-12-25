@@ -1,4 +1,4 @@
-name: Add Discovery Source
+name: "[leagent] Manual: Add Source"
 
 on:
   workflow_dispatch:

@@ -24,7 +24,7 @@
 # id-token: write only inside their protected environments, which allows PyPI's
 # trusted-publishing/OIDC handshake to issue short-lived credentials.
 
-name: Release
+name: "[upstream] Release"
 
 on:
   push:

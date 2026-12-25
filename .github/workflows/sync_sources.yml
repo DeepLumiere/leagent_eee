@@ -1,4 +1,4 @@
-name: Sync Active Benchmark Sources
+name: "[leagent] 3. Sync Active Sources"
 
 on:
   schedule:

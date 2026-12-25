@@ -13,7 +13,7 @@
 #   - optional `EEE_DATASTORE_REPO_ID` / `EEE_RAW_REPO_ID` repository
 #     variables to point a rehearsal run at throwaway repositories.
 
-name: Adapter ingestion
+name: "[upstream] Adapter Ingestion"
 
 on:
   schedule:

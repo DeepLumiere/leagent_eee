@@ -1,4 +1,4 @@
-name: Onboard Discovered Queue
+name: "[leagent] 4. Onboard Queue"
 
 on:
   schedule:
@@ -67,6 +67,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           LEAGENT_GEMINI_MODEL: ${{ vars.LEAGENT_GEMINI_MODEL }}
           LEAGENT_MODEL_BACKEND: ${{ vars.LEAGENT_MODEL_BACKEND || secrets.LEAGENT_MODEL_BACKEND }}
           LEAGENT_HF_MODEL: ${{ vars.LEAGENT_HF_MODEL || secrets.LEAGENT_HF_MODEL || vars.LEAGENT_HF_INFERENCE_MODEL || secrets.LEAGENT_HF_INFERENCE_MODEL || 'deepseek-ai/DeepSeek-V4.1-Flash-1214' }}
@@ -92,7 +93,7 @@ jobs:
         if: always() && inputs.dry_run != true
         run: |
           set -euo pipefail
-          changed="$(git status --porcelain -- 'leagent_eee/adapters/*_adapter.py' 'leagent_eee/adapters/*_benchmark.json')"
+          changed="$(git status --porcelain -- 'leagent_eee/adapters/*/adapter.py' 'leagent_eee/adapters/*/benchmark.json' 'leagent_eee/adapters/*_adapter.py' 'leagent_eee/adapters/*_benchmark.json')"
           if [ -n "${changed}" ]; then
             echo "has_changes=true" >> "${GITHUB_OUTPUT}"
           else

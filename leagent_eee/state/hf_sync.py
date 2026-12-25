@@ -463,15 +463,17 @@ class StateStore:
             for rel_path, default_content in DEFAULT_SEED_FILES.items():
                 local_file = self._local_path(rel_path)
                 if rel_path in existing:
-                    if not local_file.exists():
-                        try:
-                            api.hf_hub_download(
-                                repo_id=self.repo_id,
-                                repo_type='dataset',
-                                filename=rel_path,
-                                local_dir=str(self.local_root),
-                            )
-                        except Exception:
+                    try:
+                        api.hf_hub_download(
+                            repo_id=self.repo_id,
+                            repo_type='dataset',
+                            filename=rel_path,
+                            local_dir=str(self.local_root),
+                            force_download=True,
+                        )
+                    except Exception as exc:
+                        logger.warning('Failed to refresh %s from %s: %s', rel_path, self.repo_id, exc)
+                        if not local_file.exists():
                             local_file.write_text(default_content, encoding='utf-8')
                             created.append(rel_path)
                 else:

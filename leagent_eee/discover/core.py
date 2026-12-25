@@ -1488,6 +1488,8 @@ def run_discovery(
     """Execute full Stage A -> Stage B discovery pipeline and persist ``discover/discovered.json``."""
     load_all_readers()
     state_store = store or _make_state_store(config)
+    if not config.dry_run and hasattr(state_store, 'init_repo_layout'):
+        state_store.init_repo_layout()
 
     sources_doc = state_store.read_json(
         'discover/sources.json',

@@ -1,4 +1,4 @@
-name: Onboard Benchmark Source
+name: "[leagent] Manual: Onboard Source"
 
 on:
   workflow_dispatch:

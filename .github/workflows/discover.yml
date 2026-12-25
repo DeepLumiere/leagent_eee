@@ -1,4 +1,4 @@
-name: Discover Benchmark Sources
+name: "[leagent] 1. Discover Sources"
 
 on:
   schedule:
@@ -44,6 +44,7 @@ jobs:
       - name: Run discovery
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           LEAGENT_STATE_REPO: deeplumiere/leagent_eee
           EEE_DATASTORE_REPO_ID: deeplumiere/EEE_datastore
           SOURCES: ${{ inputs.sources }}
